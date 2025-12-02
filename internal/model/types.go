@@ -77,6 +77,8 @@ type SendMessageReq struct {
 	Content string `json:"content"`
 	// 时长
 	Duration int `json:"duration"`
+	// 辅助字段: 辅助元数据
+	Extra string `json:"extra,omitempty"`
 
 	// WebRTC 信令专用字段: 通话唯一ID
 	CallID string `json:"call_id,omitempty"`
