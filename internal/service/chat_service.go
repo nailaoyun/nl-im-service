@@ -141,7 +141,22 @@ func (s *ChatService) HandleUserMessage(senderClient *manager.Client, req *model
 			log.Printf("❌ 消息持久化失败: %v", err)
 		}
 
-		// 4. 构建推送消息体 (DTO)
+		// 4. 更新会话列表（发送方与接收方）
+		if ConversationSvc != nil {
+			// 当前实现仅支持点对点私聊
+			senderID := senderClient.UserID
+			receiverID := req.ReceiverUserID
+
+			// 对发送方更新会话（不增加未读）
+			if senderID != "" && receiverID != "" {
+				// sender 视角 target 为 receiver
+				_ = ConversationSvc.UpsertConversationOnMessage(senderID, receiverID, req.RoomID, msg, true)
+				// receiver 视角 target 为 sender
+				_ = ConversationSvc.UpsertConversationOnMessage(receiverID, senderID, req.RoomID, msg, false)
+			}
+		}
+
+		// 5. 构建推送消息体 (DTO)
 		// 将持久化后的完整对象推给前端
 		pushMsg := model.WsPayload{
 			RequestType: "receive_message",
