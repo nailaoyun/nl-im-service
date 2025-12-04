@@ -5,7 +5,6 @@
 package service
 
 import (
-	"encoding/json"
 	"fmt"
 	"time"
 	"xk-websocket-v2/internal/model"
@@ -62,6 +61,8 @@ func GenerateGroupRoomID() string {
  */
 func (s *RoomService) CreateRoom(roomType string, members []string, creatorID string) (*model.ChatRoom, error) {
 	var roomID string
+	var ownerID string = "0" // 单聊默认为0
+	
 	if roomType == "p2p" {
 		if len(members) != 2 {
 			return nil, fmt.Errorf("点对点房间需要2个成员")
@@ -69,6 +70,8 @@ func (s *RoomService) CreateRoom(roomType string, members []string, creatorID st
 		roomID = GenerateP2PRoomID(members[0], members[1])
 	} else {
 		roomID = GenerateGroupRoomID()
+		// 群聊时，创建者就是群主
+		ownerID = creatorID
 	}
 
 	// 检查房间是否已存在
@@ -77,16 +80,19 @@ func (s *RoomService) CreateRoom(roomType string, members []string, creatorID st
 		return &existingRoom, nil
 	}
 
-	// 序列化成员列表
-	membersJSON, err := json.Marshal(members)
-	if err != nil {
-		return nil, err
-	}
+	// 开始事务
+	tx := s.DB.Begin()
+	defer func() {
+		if r := recover(); r != nil {
+			tx.Rollback()
+		}
+	}()
 
+	// 创建房间
 	room := model.ChatRoom{
-		RoomID:   roomID,
-		RoomType: roomType,
-		Members:  string(membersJSON),
+		RoomID:    roomID,
+		RoomType:   roomType,
+		OwnerID:   ownerID,
 		CreatorID: creatorID,
 	}
 
@@ -94,7 +100,24 @@ func (s *RoomService) CreateRoom(roomType string, members []string, creatorID st
 		room.RoomName = "群聊"
 	}
 
-	if err := s.DB.Create(&room).Error; err != nil {
+	if err := tx.Create(&room).Error; err != nil {
+		tx.Rollback()
+		return nil, err
+	}
+
+	// 创建房间成员记录
+	for _, userID := range members {
+		member := model.RoomMember{
+			RoomID: roomID,
+			UserID: userID,
+		}
+		if err := tx.Create(&member).Error; err != nil {
+			tx.Rollback()
+			return nil, err
+		}
+	}
+
+	if err := tx.Commit().Error; err != nil {
 		return nil, err
 	}
 
@@ -144,5 +167,43 @@ func (s *RoomService) UpdateRoomLastMessage(roomID, message string) error {
 			"last_message":      message,
 			"last_message_time": now,
 		}).Error
+}
+
+/**
+ * GetRoomMembers
+ * 功能：获取房间成员列表
+ */
+func (s *RoomService) GetRoomMembers(roomID string) ([]string, error) {
+	var members []model.RoomMember
+	if err := s.DB.Where("room_id = ?", roomID).Find(&members).Error; err != nil {
+		return nil, err
+	}
+	
+	userIDs := make([]string, len(members))
+	for i, member := range members {
+		userIDs[i] = member.UserID
+	}
+	return userIDs, nil
+}
+
+/**
+ * AddRoomMember
+ * 功能：添加房间成员
+ */
+func (s *RoomService) AddRoomMember(roomID, userID string) error {
+	member := model.RoomMember{
+		RoomID: roomID,
+		UserID: userID,
+	}
+	return s.DB.Create(&member).Error
+}
+
+/**
+ * RemoveRoomMember
+ * 功能：移除房间成员
+ */
+func (s *RoomService) RemoveRoomMember(roomID, userID string) error {
+	return s.DB.Where("room_id = ? AND user_id = ?", roomID, userID).
+		Delete(&model.RoomMember{}).Error
 }
 

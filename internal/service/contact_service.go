@@ -5,8 +5,12 @@
 package service
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
+	"time"
 	"xk-websocket-v2/internal/model"
+	"xk-websocket-v2/internal/utils"
 
 	"gorm.io/gorm"
 )
@@ -69,10 +73,14 @@ func (s *ContactService) AddFriend(fromUserID, toUserID, message string) error {
 /**
  * GetFriendRequests
  * 功能：获取好友申请列表
+ * 包括：
+ * 1. 发送给当前用户的待处理申请 (to_user_id = userID AND status = 'pending')
+ * 2. 当前用户发送的被拒绝的申请 (from_user_id = userID AND status = 'rejected')
  */
 func (s *ContactService) GetFriendRequests(userID string) ([]model.FriendRequest, error) {
 	var requests []model.FriendRequest
-	result := s.DB.Where("to_user_id = ? AND status = ?", userID, "pending").
+	result := s.DB.Where("(to_user_id = ? AND status = ?) OR (from_user_id = ? AND status = ?)", 
+		userID, "pending", userID, "rejected").
 		Order("created_at DESC").
 		Find(&requests)
 	return requests, result.Error
@@ -96,6 +104,11 @@ func (s *ContactService) AcceptFriendRequest(requestID uint, userID string) erro
 
 	// 开始事务
 	tx := s.DB.Begin()
+	defer func() {
+		if r := recover(); r != nil {
+			tx.Rollback()
+		}
+	}()
 
 	// 更新申请状态
 	if err := tx.Model(&request).Update("status", "accepted").Error; err != nil {
@@ -103,14 +116,53 @@ func (s *ContactService) AcceptFriendRequest(requestID uint, userID string) erro
 		return err
 	}
 
-	// 创建双向好友关系
+	// 使用雪花ID生成唯一的房间ID
+	roomID, err := utils.NextIDString()
+	if err != nil {
+		tx.Rollback()
+		return fmt.Errorf("生成房间ID失败: %v", err)
+	}
+
+	// 创建房间（p2p类型）
+	room := model.ChatRoom{
+		RoomID:    roomID,
+		RoomType:  "p2p",
+		OwnerID:   "0", // 单聊群主为0
+		CreatorID: request.ToUserID, // 接受者为创建者
+	}
+	if err := tx.Create(&room).Error; err != nil {
+		tx.Rollback()
+		return err
+	}
+
+	// 创建房间成员记录（两个用户）
+	member1 := model.RoomMember{
+		RoomID: roomID,
+		UserID: request.FromUserID,
+	}
+	member2 := model.RoomMember{
+		RoomID: roomID,
+		UserID: request.ToUserID,
+	}
+	if err := tx.Create(&member1).Error; err != nil {
+		tx.Rollback()
+		return err
+	}
+	if err := tx.Create(&member2).Error; err != nil {
+		tx.Rollback()
+		return err
+	}
+
+	// 创建双向好友关系，并绑定房间ID
 	contact1 := model.UserContact{
 		UserID:    request.FromUserID,
 		ContactID: request.ToUserID,
+		RoomID:    roomID,
 	}
 	contact2 := model.UserContact{
 		UserID:    request.ToUserID,
 		ContactID: request.FromUserID,
+		RoomID:    roomID,
 	}
 
 	if err := tx.Create(&contact1).Error; err != nil {
@@ -122,7 +174,76 @@ func (s *ContactService) AcceptFriendRequest(requestID uint, userID string) erro
 		return err
 	}
 
-	return tx.Commit().Error
+	// 为双方创建会话记录
+	now := time.Now()
+	conv1 := model.ChatConversation{
+		UserID:   request.FromUserID,
+		TargetID: request.ToUserID,
+		RoomID:   roomID,
+		Type:     1, // 私聊
+		LastTime: now,
+	}
+	conv2 := model.ChatConversation{
+		UserID:   request.ToUserID,
+		TargetID: request.FromUserID,
+		RoomID:   roomID,
+		Type:     1, // 私聊
+		LastTime: now,
+	}
+
+	if err := tx.Create(&conv1).Error; err != nil {
+		tx.Rollback()
+		return err
+	}
+	if err := tx.Create(&conv2).Error; err != nil {
+		tx.Rollback()
+		return err
+	}
+
+	// 提交事务
+	if err := tx.Commit().Error; err != nil {
+		return err
+	}
+
+	// 发送欢迎消息（在事务外执行，避免影响主流程）
+	go s.sendWelcomeMessage(request.ToUserID, request.FromUserID, roomID)
+
+	return nil
+}
+
+/**
+ * sendWelcomeMessage
+ * 功能：发送欢迎消息
+ */
+func (s *ContactService) sendWelcomeMessage(senderID, receiverID, roomID string) {
+	// 创建消息记录
+	msg := model.ChatMessage{
+		RoomID:         roomID,
+		SenderUserID:   senderID,
+		ReceiverUserID: receiverID,
+		MessageType:    0, // 文本消息
+		Content:        "我已经通过了你的好友申请，开始和我聊天吧~",
+	}
+
+	if err := s.DB.Create(&msg).Error; err != nil {
+		return
+	}
+
+	// 更新会话列表
+	if ConversationSvc != nil {
+		_ = ConversationSvc.UpsertConversationOnMessage(senderID, receiverID, roomID, msg, true)
+		_ = ConversationSvc.UpsertConversationOnMessage(receiverID, senderID, roomID, msg, false)
+	}
+
+	// 通过 WebSocket 推送消息
+	if ChatSvc != nil {
+		pushMsg := model.WsPayload{
+			RequestType: "receive_message",
+			Data:        msg,
+		}
+		msgBytes, _ := json.Marshal(pushMsg)
+		ChatSvc.DispatchMessage(receiverID, msgBytes)
+	}
 }
 
 /**
@@ -288,19 +409,24 @@ func (s *ContactService) GetContactsWithUserInfo(userID string) ([]map[string]in
 		}
 		user.Password = ""
 
-		// 组合数据
+		// 组合数据，包含 user 对象
 		item := map[string]interface{}{
-			"id":           contact.ContactID,
-			"name":         user.Name,
-			"avatar":       user.Avatar,
-			"desc":         user.Desc,
-			"remark_name":  contact.RemarkName,
-			"group_id":     contact.GroupID,
-			"is_top":       contact.IsTop,
-			"is_muted":     contact.IsMuted,
+			"id":            contact.ContactID,
+			"user_id":       contact.ContactID,
+			"contact_user_id": contact.ContactID,
+			"user":          user, // 包含完整的用户信息对象
+			"remark_name":   contact.RemarkName,
+			"room_id":       contact.RoomID,
+			"group_id":      contact.GroupID,
+			"is_top":        contact.IsTop,
+			"is_muted":      contact.IsMuted,
+			"is_special_care": contact.IsSpecialCare,
+			"is_blocked":    contact.IsBlocked,
 			"last_chat_time": contact.LastChatTime,
-			"last_message": contact.LastMessage,
-			"unread_count": contact.UnreadCount,
+			"last_message":  contact.LastMessage,
+			"last_msg":      contact.LastMessage,
+			"unread_count":  contact.UnreadCount,
+			"unread":        contact.UnreadCount,
 		}
 		result = append(result, item)
 	}

@@ -107,7 +107,8 @@ CREATE TABLE `chat_rooms`  (
   `room_type` varchar(20) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci NULL DEFAULT NULL COMMENT '房间类型',
   `room_name` varchar(200) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci NULL DEFAULT NULL COMMENT '房间名称',
   `room_avatar` varchar(500) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci NULL DEFAULT NULL COMMENT '房间头像',
-  `members` text CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci NULL COMMENT '成员列表JSON',
+  `owner_id` varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci NULL DEFAULT '0' COMMENT '群主ID(群聊必填,单聊为0)',
+  `admin_ids` varchar(500) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci NULL DEFAULT NULL COMMENT '管理员ID列表(逗号分隔)',
   `creator_id` varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci NULL DEFAULT NULL COMMENT '创建者ID',
   `last_message_time` datetime NULL DEFAULT NULL COMMENT '最后消息时间',
   `last_message` text CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci NULL COMMENT '最后消息内容',
@@ -115,9 +116,30 @@ CREATE TABLE `chat_rooms`  (
   `updated_at` datetime(3) NULL DEFAULT NULL COMMENT '更新时间',
   PRIMARY KEY (`room_id`) USING BTREE,
   INDEX `idx_chat_rooms_room_type`(`room_type` ASC) USING BTREE,
+  INDEX `idx_chat_rooms_owner_id`(`owner_id` ASC) USING BTREE,
   INDEX `idx_chat_rooms_creator_id`(`creator_id` ASC) USING BTREE,
   INDEX `idx_chat_rooms_last_message_time`(`last_message_time` ASC) USING BTREE
 ) ENGINE = InnoDB CHARACTER SET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci COMMENT = '聊天房间表，支持点对点和群聊' ROW_FORMAT = Dynamic;
+
+-- ----------------------------
+-- Records of chat_rooms
+-- ----------------------------
+
+-- ----------------------------
+-- Table structure for room_members
+-- ----------------------------
+DROP TABLE IF EXISTS `room_members`;
+CREATE TABLE `room_members`  (
+  `room_id` varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci NOT NULL COMMENT '房间ID',
+  `user_id` varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci NOT NULL COMMENT '用户ID',
+  `joined_at` datetime(3) NULL DEFAULT NULL COMMENT '加入时间',
+  PRIMARY KEY (`room_id`, `user_id`) USING BTREE,
+  INDEX `idx_room_members_user_id`(`user_id` ASC) USING BTREE
+) ENGINE = InnoDB CHARACTER SET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci COMMENT = '房间成员表，存储房间与用户的关联关系' ROW_FORMAT = Dynamic;
+
+-- ----------------------------
+-- Records of room_members
+-- ----------------------------
 
 -- ----------------------------
 -- Records of chat_rooms
@@ -195,10 +217,13 @@ CREATE TABLE `user_contacts`  (
   `id` bigint UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '主键ID',
   `user_id` varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci NULL DEFAULT NULL COMMENT '用户ID',
   `contact_id` varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci NULL DEFAULT NULL COMMENT '联系人ID',
+  `room_id` varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci NULL DEFAULT NULL COMMENT '房间ID',
   `remark_name` varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci NULL DEFAULT NULL COMMENT '备注名称',
   `group_id` bigint NULL DEFAULT NULL COMMENT '分组ID',
   `is_top` tinyint(1) NULL DEFAULT 0 COMMENT '是否置顶',
   `is_muted` tinyint(1) NULL DEFAULT 0 COMMENT '是否免打扰',
+  `is_special_care` tinyint(1) NULL DEFAULT 0 COMMENT '是否特别关心',
+  `is_blocked` tinyint(1) NULL DEFAULT 0 COMMENT '是否拉黑',
   `last_chat_time` datetime NULL DEFAULT NULL COMMENT '最后聊天时间',
   `last_message` text CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci NULL COMMENT '最后一条消息',
   `unread_count` bigint NULL DEFAULT 0 COMMENT '未读消息数',
@@ -207,6 +232,7 @@ CREATE TABLE `user_contacts`  (
   PRIMARY KEY (`id`) USING BTREE,
   INDEX `idx_user_contacts_user_id`(`user_id` ASC) USING BTREE,
   INDEX `idx_user_contacts_contact_id`(`contact_id` ASC) USING BTREE,
+  INDEX `idx_user_contacts_room_id`(`room_id` ASC) USING BTREE,
   INDEX `idx_user_contacts_group_id`(`group_id` ASC) USING BTREE
 ) ENGINE = InnoDB CHARACTER SET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci COMMENT = '用户联系人表，存储好友关系、分组、备注等信息' ROW_FORMAT = Dynamic;
 
@@ -237,7 +263,7 @@ CREATE TABLE `users`  (
 -- ----------------------------
 -- Records of users
 -- ----------------------------
-INSERT INTO `users` VALUES ('10001', 'user001@example.com', '13800138001', '$2a$10$OsVRHKowu.mVT4GNxzZ3/eo8xEABkWsUGAt4nV5nalzOXW47vtBmC', '张三', '张', 'Golang 开发工程师', '北京', '2025-12-03 09:53:49.000', '2025-12-03 09:53:49.000');
+INSERT INTO `users` VALUES ('10001', 'workerqi@163.com', '13800138001', '$2a$10$OsVRHKowu.mVT4GNxzZ3/eo8xEABkWsUGAt4nV5nalzOXW47vtBmC', '张三', '张', 'Golang 开发工程师', '北京', '2025-12-03 09:53:49.000', '2025-12-03 09:53:49.000');
 INSERT INTO `users` VALUES ('10002', 'user002@example.com', '13800138002', '$2a$10$OsVRHKowu.mVT4GNxzZ3/eo8xEABkWsUGAt4nV5nalzOXW47vtBmC', '李四', '李', '前端开发工程师', '上海', '2025-12-03 09:53:49.000', '2025-12-03 09:53:49.000');
 INSERT INTO `users` VALUES ('10003', 'user003@example.com', '13800138003', '$2a$10$OsVRHKowu.mVT4GNxzZ3/eo8xEABkWsUGAt4nV5nalzOXW47vtBmC', '王五', '王', '产品经理', '深圳', '2025-12-03 09:53:49.000', '2025-12-03 09:53:49.000');
 INSERT INTO `users` VALUES ('10004', 'user004@example.com', '13800138004', '$2a$10$OsVRHKowu.mVT4GNxzZ3/eo8xEABkWsUGAt4nV5nalzOXW47vtBmC', '赵六', '赵', 'UI设计师', '广州', '2025-12-03 09:53:49.000', '2025-12-03 09:53:49.000');

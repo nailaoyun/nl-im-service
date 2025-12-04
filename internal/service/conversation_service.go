@@ -32,6 +32,7 @@ func InitConversationService(db *gorm.DB) {
 func (s *ConversationService) GetConversations(userID string) ([]model.ChatConversation, error) {
 	var list []model.ChatConversation
 	err := s.DB.Where("user_id = ?", userID).
+		Preload("TargetUser").
 		Order("is_top DESC, last_time DESC, id DESC").
 		Find(&list).Error
 	return list, err

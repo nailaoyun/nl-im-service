@@ -175,6 +175,8 @@ type UserContact struct {
 	UserID string `gorm:"type:varchar(100);index;comment:用户ID" json:"user_id"`
 	// 联系人ID - 好友的用户ID
 	ContactID string `gorm:"type:varchar(100);index;comment:联系人ID" json:"contact_id"`
+	// 房间ID - 关联的房间ID
+	RoomID string `gorm:"type:varchar(100);index;comment:房间ID" json:"room_id"`
 	// 备注名称 - 用户自定义的好友备注
 	RemarkName string `gorm:"type:varchar(100);comment:备注名称" json:"remark_name"`
 	// 分组ID - 好友所属分组
@@ -241,8 +243,10 @@ type ChatRoom struct {
 	RoomName string `gorm:"type:varchar(200);comment:房间名称" json:"room_name"`
 	// 房间头像 - 群聊时显示
 	RoomAvatar string `gorm:"type:varchar(500);comment:房间头像" json:"room_avatar"`
-	// 成员列表 - JSON数组
-	Members string `gorm:"type:text;comment:成员列表JSON" json:"members"`
+	// 群主ID - 群聊必填，单聊为0
+	OwnerID string `gorm:"type:varchar(100);index;default:0;comment:群主ID(群聊必填,单聊为0)" json:"owner_id"`
+	// 管理员ID列表 - 逗号分隔
+	AdminIDs string `gorm:"type:varchar(500);comment:管理员ID列表(逗号分隔)" json:"admin_ids"`
 	// 创建者ID
 	CreatorID string `gorm:"type:varchar(100);index;comment:创建者ID" json:"creator_id"`
 	// 最后消息时间
@@ -258,6 +262,25 @@ type ChatRoom struct {
 // TableName 指定表名和注释
 func (ChatRoom) TableName() string {
 	return "chat_rooms"
+}
+
+/**
+ * RoomMember
+ * 对应数据库表：room_members
+ * 作用：房间成员表，存储房间与用户的关联关系
+ */
+type RoomMember struct {
+	// 房间ID
+	RoomID string `gorm:"type:varchar(100);primaryKey;comment:房间ID" json:"room_id"`
+	// 用户ID
+	UserID string `gorm:"type:varchar(100);primaryKey;comment:用户ID" json:"user_id"`
+	// 加入时间
+	JoinedAt time.Time `gorm:"type:datetime;autoCreateTime;comment:加入时间" json:"joined_at"`
+}
+
+// TableName 指定表名和注释
+func (RoomMember) TableName() string {
+	return "room_members"
 }
 
 /**
@@ -416,6 +439,8 @@ type ChatConversation struct {
 	CreatedAt time.Time `gorm:"autoCreateTime;comment:创建时间" json:"created_at"`
 	// 更新时间
 	UpdatedAt time.Time `gorm:"autoUpdateTime;comment:更新时间" json:"updated_at"`
+	// 目标用户信息（关联查询，不存储在数据库中）
+	TargetUser *User `gorm:"foreignKey:TargetID;references:ID" json:"target_user,omitempty"`
 }
 
 // TableName 指定表名和注释
