@@ -348,9 +348,18 @@ func main() {
 			authGroup.POST("/conversations/update", api.UpdateConversationHandler)
 			authGroup.POST("/conversations/delete", api.DeleteConversationHandler)
 
-			// 房间管理
+			// 房间 / 群聊管理
 			authGroup.POST("/rooms", api.CreateRoomHandler)
 			authGroup.GET("/rooms/:id", api.GetRoomHandler)
+
+			// 群聊相关接口
+			authGroup.POST("/groups", api.CreateChatGroupHandler)
+			authGroup.GET("/groups/:room_id", api.GetGroupInfoHandler)
+			authGroup.GET("/groups/:room_id/members", api.ListGroupMembersHandler)
+			authGroup.POST("/groups/:room_id/members", api.AddGroupMembersHandler)
+			authGroup.DELETE("/groups/:room_id/members/:user_id", api.RemoveGroupMemberHandler)
+			authGroup.PATCH("/groups/:room_id", api.UpdateGroupInfoHandler)
+			authGroup.PATCH("/groups/:room_id/members/:user_id/role", api.ChangeMemberRoleHandler)
 
 			// 附件管理
 			authGroup.POST("/attachments/upload", api.UploadAttachmentHandler)

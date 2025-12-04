@@ -62,7 +62,7 @@ func GenerateGroupRoomID() string {
 func (s *RoomService) CreateRoom(roomType string, members []string, creatorID string) (*model.ChatRoom, error) {
 	var roomID string
 	var ownerID string = "0" // 单聊默认为0
-	
+
 	if roomType == "p2p" {
 		if len(members) != 2 {
 			return nil, fmt.Errorf("点对点房间需要2个成员")
@@ -91,7 +91,7 @@ func (s *RoomService) CreateRoom(roomType string, members []string, creatorID st
 	// 创建房间
 	room := model.ChatRoom{
 		RoomID:    roomID,
-		RoomType:   roomType,
+		RoomType:  roomType,
 		OwnerID:   ownerID,
 		CreatorID: creatorID,
 	}
@@ -178,7 +178,7 @@ func (s *RoomService) GetRoomMembers(roomID string) ([]string, error) {
 	if err := s.DB.Where("room_id = ?", roomID).Find(&members).Error; err != nil {
 		return nil, err
 	}
-	
+
 	userIDs := make([]string, len(members))
 	for i, member := range members {
 		userIDs[i] = member.UserID
@@ -207,3 +207,241 @@ func (s *RoomService) RemoveRoomMember(roomID, userID string) error {
 		Delete(&model.RoomMember{}).Error
 }
 
+/**
+ * CreateGroupRoom
+ * 功能：创建群聊房间，并为成员写入角色（群主/管理员/成员）
+ */
+func (s *RoomService) CreateGroupRoom(creatorID string, memberIDs []string, name string, avatar string, adminIDs []string) (*model.ChatRoom, error) {
+	if len(memberIDs) == 0 {
+		return nil, fmt.Errorf("成员列表不能为空")
+	}
+
+	// 1. 先通过通用的 CreateRoom 创建群聊和基础成员关系（角色默认都是 0）
+	room, err := s.CreateRoom("group", memberIDs, creatorID)
+	if err != nil {
+		return nil, err
+	}
+
+	// 2. 更新群名称和头像（如果提供）
+	updates := map[string]interface{}{}
+	if name != "" {
+		updates["room_name"] = name
+	}
+	if avatar != "" {
+		updates["room_avatar"] = avatar
+	}
+	if len(updates) > 0 {
+		if err := s.DB.Model(room).Updates(updates).Error; err != nil {
+			return nil, err
+		}
+	}
+
+	// 3. 为成员设置角色：群主=2 管理员=1 成员=0
+	roomID := room.RoomID
+
+	// 创建者作为群主
+	if err := s.DB.Model(&model.RoomMember{}).
+		Where("room_id = ? AND user_id = ?", roomID, creatorID).
+		Update("role", 2).Error; err != nil {
+		return nil, err
+	}
+
+	// 管理员列表去重并排除群主
+	adminSet := map[string]struct{}{}
+	for _, id := range adminIDs {
+		if id == "" || id == creatorID {
+			continue
+		}
+		adminSet[id] = struct{}{}
+	}
+
+	if len(adminSet) > 0 {
+		for adminID := range adminSet {
+			if err := s.DB.Model(&model.RoomMember{}).
+				Where("room_id = ? AND user_id = ?", roomID, adminID).
+				Update("role", 1).Error; err != nil {
+				return nil, err
+			}
+		}
+	}
+
+	return room, nil
+}
+
+/**
+ * ListGroupMembers
+ * 功能：返回群成员及其角色信息
+ */
+func (s *RoomService) ListGroupMembers(roomID string) ([]model.RoomMember, error) {
+	var members []model.RoomMember
+	if err := s.DB.Where("room_id = ?", roomID).Find(&members).Error; err != nil {
+		return nil, err
+	}
+	return members, nil
+}
+
+/**
+ * ListUserGroups
+ * 功能：查询用户所在的所有群聊房间
+ */
+func (s *RoomService) ListUserGroups(userID string) ([]model.ChatRoom, error) {
+	var rooms []model.ChatRoom
+	err := s.DB.
+		Joins("JOIN room_members ON room_members.room_id = chat_rooms.room_id").
+		Where("room_members.user_id = ? AND chat_rooms.room_type = ?", userID, "group").
+		Find(&rooms).Error
+	if err != nil {
+		return nil, err
+	}
+	return rooms, nil
+}
+
+/**
+ * AddGroupMembers
+ * 功能：批量添加群成员（仅群主或管理员可操作）
+ */
+func (s *RoomService) AddGroupMembers(roomID, operatorID string, memberIDs []string) error {
+	if len(memberIDs) == 0 {
+		return nil
+	}
+
+	// 权限校验：必须是群主或管理员
+	isAdmin, err := s.isGroupAdminOrOwner(roomID, operatorID)
+	if err != nil {
+		return err
+	}
+	if !isAdmin {
+		return fmt.Errorf("无权限添加成员")
+	}
+
+	for _, uid := range memberIDs {
+		if uid == "" {
+			continue
+		}
+		member := model.RoomMember{
+			RoomID: roomID,
+			UserID: uid,
+			Role:   0, // 默认成员
+		}
+		if err := s.DB.Create(&member).Error; err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+/**
+ * RemoveGroupMember
+ * 功能：踢出群成员（群主或管理员），或作为封装调用 RemoveRoomMember
+ */
+func (s *RoomService) RemoveGroupMember(roomID, operatorID, memberID string) error {
+	// 群主或管理员才能踢人
+	isAdmin, err := s.isGroupAdminOrOwner(roomID, operatorID)
+	if err != nil {
+		return err
+	}
+	if !isAdmin {
+		return fmt.Errorf("无权限移除成员")
+	}
+
+	// 不允许移除群主
+	room, err := s.GetRoom(roomID)
+	if err != nil {
+		return err
+	}
+	if memberID == room.OwnerID {
+		return fmt.Errorf("不能移除群主")
+	}
+
+	return s.RemoveRoomMember(roomID, memberID)
+}
+
+/**
+ * QuitGroup
+ * 功能：成员主动退出群聊
+ */
+func (s *RoomService) QuitGroup(roomID, userID string) error {
+	room, err := s.GetRoom(roomID)
+	if err != nil {
+		return err
+	}
+
+	// 群主不能直接退群
+	if userID == room.OwnerID {
+		return fmt.Errorf("群主不能直接退出群聊，请先转让群主或解散群")
+	}
+
+	return s.RemoveRoomMember(roomID, userID)
+}
+
+/**
+ * ChangeMemberRole
+ * 功能：修改成员角色（仅群主可设置/取消管理员）
+ */
+func (s *RoomService) ChangeMemberRole(roomID, operatorID, memberID string, role int8) error {
+	// 仅允许 0/1/2
+	if role < 0 || role > 2 {
+		return fmt.Errorf("非法角色值")
+	}
+
+	room, err := s.GetRoom(roomID)
+	if err != nil {
+		return err
+	}
+
+	// 只有群主可以调整角色
+	if operatorID != room.OwnerID {
+		return fmt.Errorf("只有群主可以调整成员角色")
+	}
+
+	// 防止将群主本人的角色修改为其他值
+	if memberID == room.OwnerID && role != 2 {
+		return fmt.Errorf("不能修改群主自身角色")
+	}
+
+	return s.DB.Model(&model.RoomMember{}).
+		Where("room_id = ? AND user_id = ?", roomID, memberID).
+		Update("role", role).Error
+}
+
+/**
+ * IsGroupAdminOrOwner
+ * 功能：对外暴露的权限判断：是否为群主或管理员
+ */
+func (s *RoomService) IsGroupAdminOrOwner(roomID, userID string) (bool, error) {
+	return s.isGroupAdminOrOwner(roomID, userID)
+}
+
+/**
+ * IsGroupOwner
+ * 功能：判断用户是否为群主
+ */
+func (s *RoomService) IsGroupOwner(roomID, userID string) (bool, error) {
+	room, err := s.GetRoom(roomID)
+	if err != nil {
+		if err == gorm.ErrRecordNotFound {
+			return false, nil
+		}
+		return false, err
+	}
+	return room.OwnerID == userID, nil
+}
+
+/**
+ * isGroupAdminOrOwner
+ * 功能：判断用户是否是群主或管理员
+ */
+func (s *RoomService) isGroupAdminOrOwner(roomID, userID string) (bool, error) {
+	if userID == "" {
+		return false, nil
+	}
+	var member model.RoomMember
+	err := s.DB.Where("room_id = ? AND user_id = ?", roomID, userID).First(&member).Error
+	if err != nil {
+		if err == gorm.ErrRecordNotFound {
+			return false, nil
+		}
+		return false, err
+	}
+	return member.Role == 1 || member.Role == 2, nil
+}

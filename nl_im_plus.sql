@@ -132,6 +132,7 @@ DROP TABLE IF EXISTS `room_members`;
 CREATE TABLE `room_members`  (
   `room_id` varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci NOT NULL COMMENT '房间ID',
   `user_id` varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci NOT NULL COMMENT '用户ID',
+  `role` tinyint(1) NOT NULL DEFAULT 0 COMMENT '成员角色(0=成员,1=管理员,2=群主)',
   `joined_at` datetime(3) NULL DEFAULT NULL COMMENT '加入时间',
   PRIMARY KEY (`room_id`, `user_id`) USING BTREE,
   INDEX `idx_room_members_user_id`(`user_id` ASC) USING BTREE

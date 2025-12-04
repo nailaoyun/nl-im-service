@@ -124,7 +124,7 @@ func (s *ChatService) HandleUserMessage(senderClient *manager.Client, req *model
 
 	// 3. 消息持久化 (MySQL)
 	// WebRTC 的 Candidate/Offer/Answer 信令通常不需要持久化，只有聊天记录和通话记录需要
-	if req.MessageType != 6 && req.MessageType != 7 { // 假设 6,7 是纯信令流
+	if req.MessageType != model.MessageTypeSignal && req.MessageType != model.MessageTypeGroupNotif {
 		msg := model.ChatMessage{
 			RoomID:         req.RoomID,
 			SenderUserID:   senderClient.UserID,
@@ -142,12 +142,16 @@ func (s *ChatService) HandleUserMessage(senderClient *manager.Client, req *model
 		}
 
 		// 4. 更新会话列表（发送方与接收方）
-		if ConversationSvc != nil {
-			// 当前实现仅支持点对点私聊
+		// 目前仅对点对点私聊做会话维护，群聊和系统类消息先不更新会话，后续按需扩展
+		if ConversationSvc != nil && req.MessageType == model.MessageTypeText ||
+			req.MessageType == model.MessageTypeImage ||
+			req.MessageType == model.MessageTypeAudio ||
+			req.MessageType == model.MessageTypeVideo ||
+			req.MessageType == model.MessageTypeFile {
+
 			senderID := senderClient.UserID
 			receiverID := req.ReceiverUserID
 
-			// 对发送方更新会话（不增加未读）
 			if senderID != "" && receiverID != "" {
 				// sender 视角 target 为 receiver
 				_ = ConversationSvc.UpsertConversationOnMessage(senderID, receiverID, req.RoomID, msg, true)
@@ -164,7 +168,23 @@ func (s *ChatService) HandleUserMessage(senderClient *manager.Client, req *model
 		}
 		msgBytes, _ := json.Marshal(pushMsg)
 
-		// 分发消息 (路由到目标用户)
+		// 分发消息 (路由到目标用户或群成员)
+		if req.RoomID != "" {
+			// 判断是否群聊房间，群聊需要按成员广播
+			room, err := RoomSvc.GetRoom(req.RoomID)
+			if err == nil && room.RoomType == "group" {
+				memberIDs, mErr := RoomSvc.GetRoomMembers(req.RoomID)
+				if mErr == nil {
+					for _, uid := range memberIDs {
+						// 群聊中仍然按用户路由，发送给所有成员
+						s.DispatchMessage(uid, msgBytes)
+					}
+					return
+				}
+			}
+		}
+
+		// 默认：点对点或无法识别房间类型时按 receiver_user_id 路由
 		s.DispatchMessage(req.ReceiverUserID, msgBytes)
 	} else {
 		// 信令消息直接透传，不存库

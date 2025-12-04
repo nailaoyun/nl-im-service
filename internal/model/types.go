@@ -274,6 +274,8 @@ type RoomMember struct {
 	RoomID string `gorm:"type:varchar(100);primaryKey;comment:房间ID" json:"room_id"`
 	// 用户ID
 	UserID string `gorm:"type:varchar(100);primaryKey;comment:用户ID" json:"user_id"`
+	// 成员角色：0-成员 1-管理员 2-群主
+	Role int8 `gorm:"type:tinyint(1);default:0;comment:成员角色(0=成员,1=管理员,2=群主)" json:"role"`
 	// 加入时间
 	JoinedAt time.Time `gorm:"type:datetime;autoCreateTime;comment:加入时间" json:"joined_at"`
 }
@@ -570,4 +572,16 @@ const (
 	// 文件大小限制（字节）
 	MaxImageSize = 10 * 1024 * 1024  // 10MB
 	MaxVideoSize = 500 * 1024 * 1024 // 500MB
+
+	// 消息类型常量
+	MessageTypeText        = 0 // 文本
+	MessageTypeImage       = 1 // 图片
+	MessageTypeAudio       = 2 // 语音
+	MessageTypeVideo       = 3 // 视频
+	MessageTypeSystem      = 4 // 系统消息
+	MessageTypeFriendNotif = 5 // 好友通知
+	MessageTypeSignal      = 6 // 信令消息
+	MessageTypeGroupNotif  = 7 // 群通知
+	MessageTypeFile        = 8 // 文件
+	MessageTypeMoments     = 9 // 朋友圈通知（预留）
 )
