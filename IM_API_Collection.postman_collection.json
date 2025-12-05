@@ -694,6 +694,24 @@
 					}
 				},
 				{
+					"name": "获取用户群聊列表",
+					"request": {
+						"method": "GET",
+						"header": [
+							{
+								"key": "Authorization",
+								"value": "Bearer {{token}}"
+							}
+						],
+						"url": {
+							"raw": "{{base_url}}/api/groups",
+							"host": ["{{base_url}}"],
+							"path": ["api", "groups"]
+						},
+						"description": "获取当前用户所在的所有群聊列表，包含分组信息（joined/created/managed）"
+					}
+				},
+				{
 					"name": "获取群信息",
 					"request": {
 						"method": "GET",
@@ -878,6 +896,50 @@
 								}
 							]
 						}
+					}
+				},
+				{
+					"name": "获取群公告",
+					"request": {
+						"method": "GET",
+						"header": [
+							{
+								"key": "Authorization",
+								"value": "Bearer {{token}}"
+							}
+						],
+						"url": {
+							"raw": "{{base_url}}/api/groups/group_1234567890/announcement",
+							"host": ["{{base_url}}"],
+							"path": ["api", "groups", "group_1234567890", "announcement"]
+						},
+						"description": "获取群公告内容"
+					}
+				},
+				{
+					"name": "更新群公告",
+					"request": {
+						"method": "POST",
+						"header": [
+							{
+								"key": "Authorization",
+								"value": "Bearer {{token}}"
+							},
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"announcement\": \"欢迎加入本群，请遵守群规，文明聊天。\"\n}"
+						},
+						"url": {
+							"raw": "{{base_url}}/api/groups/group_1234567890/announcement",
+							"host": ["{{base_url}}"],
+							"path": ["api", "groups", "group_1234567890", "announcement"]
+						},
+						"description": "更新群公告（仅群主或管理员可操作）"
 					}
 				}
 			]

@@ -5,6 +5,7 @@
 package service
 
 import (
+	"log"
 	"time"
 
 	"xk-websocket-v2/internal/model"
@@ -32,17 +33,35 @@ func InitConversationService(db *gorm.DB) {
 func (s *ConversationService) GetConversations(userID string) ([]model.ChatConversation, error) {
 	var list []model.ChatConversation
 	err := s.DB.Where("user_id = ?", userID).
-		Preload("TargetUser").
 		Order("is_top DESC, last_time DESC, id DESC").
 		Find(&list).Error
-	return list, err
+	if err != nil {
+		return list, err
+	}
+	
+	// 手动加载关联信息
+	for i := range list {
+		if list[i].Type == 1 { // 私聊：加载目标用户信息
+			var user model.User
+			if err := s.DB.Where("id = ?", list[i].TargetID).First(&user).Error; err == nil {
+				list[i].TargetUser = &user
+			}
+		} else if list[i].Type == 2 { // 群聊：加载群信息
+			var room model.ChatRoom
+			if err := s.DB.Where("room_id = ?", list[i].RoomID).First(&room).Error; err == nil {
+				list[i].Room = &room
+			}
+		}
+	}
+	
+	return list, nil
 }
 
 /**
  * UpsertConversationOnMessage
  * 功能：在发送/接收消息时更新会话记录
  * @param userID 会话所属用户
- * @param targetID 好友ID或群ID
+ * @param targetID 好友ID或群ID（群聊时targetID等于roomID）
  * @param roomID 房间ID
  * @param msg 已持久化的消息
  * @param isSender 是否为发送方（发送方通常不增加未读数）
@@ -52,12 +71,32 @@ func (s *ConversationService) UpsertConversationOnMessage(userID, targetID, room
 		return nil
 	}
 
+	// 判断是否为群聊：优先通过查询数据库确认房间类型，其次通过 roomID 格式判断
+	conversationType := 1 // 默认私聊
+	if roomID != "" {
+		// 情况1：targetID == roomID，说明是群聊（群聊时 targetID 就是 roomID）
+		if targetID == roomID {
+			conversationType = 2 // 群聊
+		} else {
+			// 情况2：查询数据库确认房间类型（用于兼容旧数据或特殊情况）
+			var room model.ChatRoom
+			if err := s.DB.Where("room_id = ?", roomID).First(&room).Error; err == nil {
+				if room.RoomType == "group" {
+					conversationType = 2 // 群聊
+				}
+			} else if len(roomID) > 6 && roomID[:6] == "group_" {
+				// 如果查询失败，回退到格式判断
+				conversationType = 2 // 群聊
+			}
+		}
+	}
+
 	var conv model.ChatConversation
-	tx := s.DB.Where("user_id = ? AND target_id = ?", userID, targetID).First(&conv)
+	tx := s.DB.Where("user_id = ? AND target_id = ? AND type = ?", userID, targetID, conversationType).First(&conv)
 	now := time.Now()
 
-	// 计算摘要
-	summary := buildMessageSummary(msg)
+	// 计算摘要：群聊时包含发送者信息
+	summary := buildMessageSummary(msg, conversationType == 2, msg.SenderUserID)
 
 	if tx.Error != nil {
 		if tx.Error == gorm.ErrRecordNotFound {
@@ -66,7 +105,7 @@ func (s *ConversationService) UpsertConversationOnMessage(userID, targetID, room
 				UserID:      userID,
 				TargetID:    targetID,
 				RoomID:      roomID,
-				Type:        1, // 目前只支持私聊，后续可扩展群聊
+				Type:        conversationType, // 支持私聊(1)和群聊(2)
 				LastMessage: summary,
 				LastTime:    now,
 			}
@@ -123,28 +162,99 @@ func (s *ConversationService) DeleteConversation(userID, targetID string) error 
 		Delete(&model.ChatConversation{}).Error
 }
 
+/**
+ * EnsureGroupConversations
+ * 功能：确保群的所有成员都有该群的会话记录
+ * @param roomID 群ID
+ */
+func (s *ConversationService) EnsureGroupConversations(roomID string) error {
+	if s == nil {
+		return nil
+	}
+
+	// 获取群的所有成员
+	memberIDs, err := RoomSvc.GetRoomMembers(roomID)
+	if err != nil {
+		return err
+	}
+
+	// 获取群信息，确认是群聊
+	room, err := RoomSvc.GetRoom(roomID)
+	if err != nil {
+		return err
+	}
+	if room.RoomType != "group" {
+		return nil // 不是群聊，不需要创建会话
+	}
+
+	// 为每个成员创建会话（如果不存在）
+	now := time.Now()
+	for _, memberID := range memberIDs {
+		// 检查是否已有会话
+		var existingConv model.ChatConversation
+		err := s.DB.Where("user_id = ? AND target_id = ? AND type = ?", memberID, roomID, 2).First(&existingConv).Error
+		
+		if err != nil {
+			if err == gorm.ErrRecordNotFound {
+				// 不存在，创建新会话
+				// 临时禁用外键检查，因为 target_id 是群ID，不是用户ID
+				s.DB.Exec("SET FOREIGN_KEY_CHECKS = 0")
+				insertSQL := `INSERT INTO chat_conversations (user_id, target_id, room_id, type, is_top, is_muted, is_special_care, unread_count, last_message, last_time, created_at, updated_at) 
+					VALUES (?, ?, ?, 2, false, false, false, 0, '', ?, ?, ?)`
+				createErr := s.DB.Exec(insertSQL, memberID, roomID, roomID, now, now, now).Error
+				s.DB.Exec("SET FOREIGN_KEY_CHECKS = 1")
+				if createErr != nil {
+					log.Printf("❌ 创建群聊会话失败 (userID: %s, roomID: %s): %v", memberID, roomID, createErr)
+				}
+			} else {
+				log.Printf("❌ 查询群聊会话失败 (userID: %s, roomID: %s): %v", memberID, roomID, err)
+			}
+		}
+		// 如果已存在，不做任何操作
+	}
+
+	return nil
+}
+
 // buildMessageSummary 根据消息类型构建会话摘要
-func buildMessageSummary(msg model.ChatMessage) string {
+// isGroupChat: 是否为群聊
+// senderUserID: 发送者用户ID（群聊时需要）
+func buildMessageSummary(msg model.ChatMessage, isGroupChat bool, senderUserID string) string {
+	var content string
 	switch msg.MessageType {
 	case 1:
-		return "[图片]"
+		content = "[图片]"
 	case 2:
-		return "[语音]"
+		content = "[语音]"
 	case 3:
-		return "[视频]"
+		content = "[视频]"
 	case 6, 7:
-		return "[通话]"
+		content = "[通话]"
 	case 8:
-		return "[文件]"
+		content = "[文件]"
 	default:
 		if msg.Content == "" {
-			return "[空消息]"
+			content = "[空消息]"
+		} else {
+			if len([]rune(msg.Content)) > 50 {
+				content = string([]rune(msg.Content)[:50]) + "..."
+			} else {
+				content = msg.Content
+			}
 		}
-		if len([]rune(msg.Content)) > 50 {
-			return string([]rune(msg.Content)[:50]) + "..."
-		}
-		return msg.Content
 	}
+
+	// 如果是群聊，需要包含发送者信息
+	if isGroupChat && senderUserID != "" {
+		var sender model.User
+		if err := ConversationSvc.DB.Where("id = ?", senderUserID).First(&sender).Error; err == nil {
+			// 格式：用户名：消息内容
+			return sender.Name + "：" + content
+		}
+		// 如果查询失败，仍然返回内容（不包含用户名）
+	}
+
+	return content
 }
 
 

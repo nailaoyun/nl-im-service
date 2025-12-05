@@ -187,6 +187,19 @@ func (s *RoomService) GetRoomMembers(roomID string) ([]string, error) {
 }
 
 /**
+ * GetRoomMember
+ * 功能：获取房间中指定成员的信息
+ */
+func (s *RoomService) GetRoomMember(roomID, userID string) (*model.RoomMember, error) {
+	var member model.RoomMember
+	err := s.DB.Where("room_id = ? AND user_id = ?", roomID, userID).First(&member).Error
+	if err != nil {
+		return nil, err
+	}
+	return &member, nil
+}
+
+/**
  * AddRoomMember
  * 功能：添加房间成员
  */
@@ -270,11 +283,14 @@ func (s *RoomService) CreateGroupRoom(creatorID string, memberIDs []string, name
 
 /**
  * ListGroupMembers
- * 功能：返回群成员及其角色信息
+ * 功能：返回群成员及其角色信息（包含用户信息）
  */
 func (s *RoomService) ListGroupMembers(roomID string) ([]model.RoomMember, error) {
 	var members []model.RoomMember
-	if err := s.DB.Where("room_id = ?", roomID).Find(&members).Error; err != nil {
+	if err := s.DB.Where("room_id = ?", roomID).
+		Preload("User").
+		Order("role DESC, joined_at ASC").
+		Find(&members).Error; err != nil {
 		return nil, err
 	}
 	return members, nil
@@ -283,17 +299,34 @@ func (s *RoomService) ListGroupMembers(roomID string) ([]model.RoomMember, error
 /**
  * ListUserGroups
  * 功能：查询用户所在的所有群聊房间
+ * 返回：群聊列表和用户在每个群中的角色信息
  */
-func (s *RoomService) ListUserGroups(userID string) ([]model.ChatRoom, error) {
+func (s *RoomService) ListUserGroups(userID string) ([]model.ChatRoom, []model.RoomMember, error) {
 	var rooms []model.ChatRoom
+	var members []model.RoomMember
+	
+	// 查询用户所在的所有群聊
 	err := s.DB.
 		Joins("JOIN room_members ON room_members.room_id = chat_rooms.room_id").
 		Where("room_members.user_id = ? AND chat_rooms.room_type = ?", userID, "group").
 		Find(&rooms).Error
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return rooms, nil
+	
+	// 获取用户在这些群中的角色信息
+	if len(rooms) > 0 {
+		roomIDs := make([]string, len(rooms))
+		for i, room := range rooms {
+			roomIDs[i] = room.RoomID
+		}
+		err = s.DB.Where("room_id IN ? AND user_id = ?", roomIDs, userID).Find(&members).Error
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+	
+	return rooms, members, nil
 }
 
 /**
@@ -473,4 +506,37 @@ func (s *RoomService) isGroupAdminOrOwner(roomID, userID string) (bool, error) {
 		return false, err
 	}
 	return member.Role == 1 || member.Role == 2, nil
+}
+
+/**
+ * GetGroupAnnouncement
+ * 功能：获取群公告
+ */
+func (s *RoomService) GetGroupAnnouncement(roomID string) (string, error) {
+	var room model.ChatRoom
+	err := s.DB.Where("room_id = ? AND room_type = ?", roomID, "group").First(&room).Error
+	if err != nil {
+		return "", err
+	}
+	return room.Announcement, nil
+}
+
+/**
+ * UpdateGroupAnnouncement
+ * 功能：更新群公告（仅群主或管理员可操作）
+ */
+func (s *RoomService) UpdateGroupAnnouncement(roomID, userID, announcement string) error {
+	// 权限校验：必须是群主或管理员
+	isAdmin, err := s.isGroupAdminOrOwner(roomID, userID)
+	if err != nil {
+		return err
+	}
+	if !isAdmin {
+		return fmt.Errorf("无权限更新群公告")
+	}
+
+	// 更新群公告
+	return s.DB.Model(&model.ChatRoom{}).
+		Where("room_id = ? AND room_type = ?", roomID, "group").
+		Update("announcement", announcement).Error
 }

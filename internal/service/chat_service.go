@@ -124,11 +124,27 @@ func (s *ChatService) HandleUserMessage(senderClient *manager.Client, req *model
 
 	// 3. 消息持久化 (MySQL)
 	// WebRTC 的 Candidate/Offer/Answer 信令通常不需要持久化，只有聊天记录和通话记录需要
+	// 群通知消息也不持久化，但群聊的普通消息需要持久化
 	if req.MessageType != model.MessageTypeSignal && req.MessageType != model.MessageTypeGroupNotif {
+		// 先判断是否为群聊消息
+		isGroupMessage := false
+		if req.RoomID != "" {
+			room, err := RoomSvc.GetRoom(req.RoomID)
+			if err == nil && room.RoomType == "group" {
+				isGroupMessage = true
+			}
+		}
+
+		// 群聊消息：ReceiverUserID 设置为群ID，确保能正确识别为群聊
+		receiverUserID := req.ReceiverUserID
+		if isGroupMessage {
+			receiverUserID = req.RoomID // 群聊时使用 roomID 作为 receiver_user_id
+		}
+
 		msg := model.ChatMessage{
 			RoomID:         req.RoomID,
 			SenderUserID:   senderClient.UserID,
-			ReceiverUserID: req.ReceiverUserID,
+			ReceiverUserID: receiverUserID, // 群聊时使用 roomID
 			MessageType:    req.MessageType,
 			Content:        req.Content,
 			Extra:          extraData, // 存入修正后的 extraData
@@ -141,22 +157,39 @@ func (s *ChatService) HandleUserMessage(senderClient *manager.Client, req *model
 			log.Printf("❌ 消息持久化失败: %v", err)
 		}
 
-		// 4. 更新会话列表（发送方与接收方）
-		// 目前仅对点对点私聊做会话维护，群聊和系统类消息先不更新会话，后续按需扩展
-		if ConversationSvc != nil && req.MessageType == model.MessageTypeText ||
+		// 4. 更新会话列表
+
+		// 更新会话（支持私聊和群聊）
+		if ConversationSvc != nil && (req.MessageType == model.MessageTypeText ||
 			req.MessageType == model.MessageTypeImage ||
 			req.MessageType == model.MessageTypeAudio ||
 			req.MessageType == model.MessageTypeVideo ||
-			req.MessageType == model.MessageTypeFile {
+			req.MessageType == model.MessageTypeFile) {
 
 			senderID := senderClient.UserID
-			receiverID := req.ReceiverUserID
 
+			if isGroupMessage {
+				// 群聊消息：为所有成员（除发送者）更新会话
+				memberIDs, mErr := RoomSvc.GetRoomMembers(req.RoomID)
+				if mErr == nil {
+					for _, memberID := range memberIDs {
+						if memberID != senderID {
+							// 为每个成员更新会话，target_id 是 room_id
+							_ = ConversationSvc.UpsertConversationOnMessage(memberID, req.RoomID, req.RoomID, msg, false)
+						}
+					}
+					// 发送者自己的会话也需要更新
+					_ = ConversationSvc.UpsertConversationOnMessage(senderID, req.RoomID, req.RoomID, msg, true)
+				}
+			} else {
+				// 私聊消息：更新发送方和接收方的会话
+			receiverID := req.ReceiverUserID
 			if senderID != "" && receiverID != "" {
 				// sender 视角 target 为 receiver
 				_ = ConversationSvc.UpsertConversationOnMessage(senderID, receiverID, req.RoomID, msg, true)
 				// receiver 视角 target 为 sender
 				_ = ConversationSvc.UpsertConversationOnMessage(receiverID, senderID, req.RoomID, msg, false)
+				}
 			}
 		}
 
@@ -175,9 +208,12 @@ func (s *ChatService) HandleUserMessage(senderClient *manager.Client, req *model
 			if err == nil && room.RoomType == "group" {
 				memberIDs, mErr := RoomSvc.GetRoomMembers(req.RoomID)
 				if mErr == nil {
+					senderID := senderClient.UserID
 					for _, uid := range memberIDs {
-						// 群聊中仍然按用户路由，发送给所有成员
+						// 群聊中过滤发送者自己，避免给自己发送消息
+						if uid != senderID {
 						s.DispatchMessage(uid, msgBytes)
+						}
 					}
 					return
 				}
