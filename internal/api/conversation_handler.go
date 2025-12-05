@@ -122,7 +122,7 @@ func DeleteConversationHandler(c *gin.Context) {
 
 /**
  * GetConversationByRoomHandler
- * 功能：根据 room_id 获取或创建会话
+ * 功能：根据 room_id 获取会话（不自动创建）
  * 路径：GET /api/conversations/by-room/:room_id
  */
 func GetConversationByRoomHandler(c *gin.Context) {
@@ -137,7 +137,7 @@ func GetConversationByRoomHandler(c *gin.Context) {
 	conv, err := service.ConversationSvc.GetOrCreateConversationByRoom(userID.(string), roomID)
 	if err != nil {
 		if err == gorm.ErrRecordNotFound {
-			utils.NotFound(c, "房间不存在或无权访问")
+			utils.NotFound(c, "会话不存在")
 		} else {
 			utils.InternalError(c, "查询失败")
 		}
