@@ -6,6 +6,7 @@ package service
 
 import (
 	"fmt"
+	"strings"
 	"time"
 	"xk-websocket-v2/internal/model"
 	"xk-websocket-v2/internal/utils"
@@ -294,6 +295,38 @@ func (s *RoomService) ListGroupMembers(roomID string) ([]model.RoomMember, error
 		return nil, err
 	}
 	return members, nil
+}
+
+/**
+ * SearchGroupMembers
+ * 功能：搜索群成员（根据用户名或昵称）
+ */
+func (s *RoomService) SearchGroupMembers(roomID, keyword string) ([]model.RoomMember, error) {
+	var members []model.RoomMember
+	keywordPattern := "%" + keyword + "%"
+	
+	if err := s.DB.Where("room_id = ?", roomID).
+		Preload("User", "name LIKE ? OR email LIKE ? OR phone LIKE ?", keywordPattern, keywordPattern, keywordPattern).
+		Order("role DESC, joined_at ASC").
+		Find(&members).Error; err != nil {
+		return nil, err
+	}
+	
+	// 过滤掉 User 为 nil 或不符合搜索条件的成员
+	filtered := make([]model.RoomMember, 0)
+	for _, m := range members {
+		if m.User != nil {
+			// 检查用户名、邮箱、手机号是否匹配
+			if strings.Contains(strings.ToLower(m.User.Name), strings.ToLower(keyword)) ||
+				strings.Contains(strings.ToLower(m.User.Email), strings.ToLower(keyword)) ||
+				strings.Contains(strings.ToLower(m.User.Phone), strings.ToLower(keyword)) ||
+				(m.Nickname != "" && strings.Contains(strings.ToLower(m.Nickname), strings.ToLower(keyword))) {
+				filtered = append(filtered, m)
+			}
+		}
+	}
+	
+	return filtered, nil
 }
 
 /**

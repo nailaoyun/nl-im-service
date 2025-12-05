@@ -132,6 +132,36 @@ func (s *ChatService) HandleUserMessage(senderClient *manager.Client, req *model
 			room, err := RoomSvc.GetRoom(req.RoomID)
 			if err == nil && room.RoomType == "group" {
 				isGroupMessage = true
+				
+				// 双重防护：验证发送者是否为群成员
+				memberIDs, mErr := RoomSvc.GetRoomMembers(req.RoomID)
+				if mErr != nil {
+					log.Printf("❌ 获取群成员失败: %v", mErr)
+					return
+				}
+				
+				isMember := false
+				for _, memberID := range memberIDs {
+					if memberID == senderClient.UserID {
+						isMember = true
+						break
+					}
+				}
+				
+				if !isMember {
+					log.Printf("❌ 用户 %s 不是群 %s 的成员，拒绝发送消息", senderClient.UserID, req.RoomID)
+					// 发送错误消息给发送者
+					errorMsg := model.WsPayload{
+						RequestType: "error",
+						Data: map[string]interface{}{
+							"message": "您已被移出群聊，无法发送消息",
+							"code":    "FORBIDDEN",
+						},
+					}
+					errorBytes, _ := json.Marshal(errorMsg)
+					s.DispatchMessage(senderClient.UserID, errorBytes)
+					return
+				}
 			}
 		}
 
