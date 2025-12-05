@@ -5,7 +5,9 @@
 package api
 
 import (
+	"path/filepath"
 	"strconv"
+	"strings"
 	"xk-websocket-v2/internal/model"
 	"xk-websocket-v2/internal/service"
 	"xk-websocket-v2/internal/utils"
@@ -32,17 +34,21 @@ func UploadAttachmentHandler(c *gin.Context) {
 	fileType := c.PostForm("type")
 	if fileType == "" {
 		// 根据文件扩展名推断类型
-		ext := file.Filename[len(file.Filename)-4:]
-		if ext == ".jpg" || ext == ".png" || ext == ".gif" || ext == "webp" || ext == "jpeg" {
+		ext := strings.ToLower(filepath.Ext(file.Filename))
+		if ext == ".jpg" || ext == ".jpeg" || ext == ".png" || ext == ".gif" || ext == ".webp" {
 			fileType = "image"
-		} else {
+		} else if ext == ".mp4" || ext == ".avi" || ext == ".mov" || ext == ".wmv" || ext == ".flv" || ext == ".mkv" {
 			fileType = "video"
+		} else if ext == ".mp3" || ext == ".wav" || ext == ".m4a" || ext == ".webm" || ext == ".ogg" || ext == ".aac" {
+			fileType = "audio"
+		} else {
+			fileType = "file"
 		}
 	}
 
 	// 验证文件类型
-	if fileType != "image" && fileType != "video" {
-		utils.BadRequest(c, "文件类型必须是image或video")
+	if fileType != "image" && fileType != "video" && fileType != "audio" && fileType != "file" {
+		utils.BadRequest(c, "文件类型必须是image、video、audio或file")
 		return
 	}
 
@@ -53,6 +59,14 @@ func UploadAttachmentHandler(c *gin.Context) {
 	}
 	if fileType == "video" && file.Size > model.MaxVideoSize {
 		utils.BadRequest(c, "视频大小不能超过500MB")
+		return
+	}
+	if fileType == "audio" && file.Size > model.MaxAudioSize {
+		utils.BadRequest(c, "音频大小不能超过50MB")
+		return
+	}
+	if fileType == "file" && file.Size > model.MaxFileSize {
+		utils.BadRequest(c, "文件大小不能超过100MB")
 		return
 	}
 

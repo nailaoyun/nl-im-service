@@ -343,6 +343,7 @@ func main() {
 			authGroup.POST("/contacts/delete/:id", api.DeleteContactHandler)
 
 			// 会话管理
+			authGroup.GET("/conversations/by-room/:room_id", api.GetConversationByRoomHandler)
 			authGroup.GET("/conversations", api.GetConversationListHandler)
 			authGroup.POST("/conversations/reset-unread", api.ResetConversationUnreadHandler)
 			authGroup.POST("/conversations/update", api.UpdateConversationHandler)

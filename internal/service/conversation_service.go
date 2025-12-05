@@ -50,6 +50,9 @@ func (s *ConversationService) GetConversations(userID string) ([]model.ChatConve
 			var room model.ChatRoom
 			if err := s.DB.Where("room_id = ?", list[i].RoomID).First(&room).Error; err == nil {
 				list[i].Room = &room
+			} else {
+				// 记录警告：群聊信息查询失败
+				log.Printf("⚠️ 群聊信息查询失败 (room_id: %s): %v", list[i].RoomID, err)
 			}
 		}
 	}
@@ -255,6 +258,120 @@ func buildMessageSummary(msg model.ChatMessage, isGroupChat bool, senderUserID s
 	}
 
 	return content
+}
+
+/**
+ * GetOrCreateConversationByRoom
+ * 功能：根据 room_id 获取或创建会话
+ * @param userID 用户ID
+ * @param roomID 房间ID
+ * @returns 会话对象和错误
+ */
+func (s *ConversationService) GetOrCreateConversationByRoom(userID, roomID string) (*model.ChatConversation, error) {
+	if s == nil {
+		return nil, gorm.ErrRecordNotFound
+	}
+
+	// 查询房间信息以确定类型
+	var room model.ChatRoom
+	roomErr := s.DB.Where("room_id = ?", roomID).First(&room).Error
+	
+	var conversationType int
+	var targetID string
+	
+	if roomErr == nil {
+		// 房间存在，根据房间类型判断
+		if room.RoomType == "group" {
+			conversationType = 2 // 群聊
+			targetID = roomID    // 群聊时 targetID = roomID
+		} else {
+			conversationType = 1 // 私聊
+			// 私聊需要确定 targetID（对方用户ID）
+			// 从 room_members 中查找另一个成员
+			var members []model.RoomMember
+			if err := s.DB.Where("room_id = ?", roomID).Find(&members).Error; err == nil {
+				for _, member := range members {
+					if member.UserID != userID {
+						targetID = member.UserID
+						break
+					}
+				}
+			}
+			if targetID == "" {
+				return nil, gorm.ErrRecordNotFound
+			}
+		}
+	} else {
+		// 房间不存在，尝试通过 roomID 格式判断
+		if len(roomID) > 6 && roomID[:6] == "group_" {
+			conversationType = 2 // 群聊
+			targetID = roomID
+		} else {
+			// 可能是私聊，尝试从 room_members 查找
+			var members []model.RoomMember
+			if err := s.DB.Where("room_id = ?", roomID).Find(&members).Error; err == nil && len(members) == 2 {
+				conversationType = 1 // 私聊
+				for _, member := range members {
+					if member.UserID != userID {
+						targetID = member.UserID
+						break
+					}
+				}
+			} else {
+				return nil, gorm.ErrRecordNotFound
+			}
+		}
+	}
+
+	// 查询会话
+	var conv model.ChatConversation
+	tx := s.DB.Where("user_id = ? AND target_id = ? AND type = ?", userID, targetID, conversationType).First(&conv)
+	
+	if tx.Error != nil {
+		if tx.Error == gorm.ErrRecordNotFound {
+			// 创建新会话
+			conv = model.ChatConversation{
+				UserID:      userID,
+				TargetID:    targetID,
+				RoomID:      roomID,
+				Type:        conversationType,
+				LastMessage: "",
+				LastTime:    time.Now(),
+				UnreadCount: 0,
+			}
+			if err := s.DB.Create(&conv).Error; err != nil {
+				return nil, err
+			}
+		} else {
+			return nil, tx.Error
+		}
+	}
+
+	// 加载关联信息
+	if conv.Type == 1 { // 私聊：加载目标用户信息
+		var user model.User
+		if err := s.DB.Where("id = ?", conv.TargetID).First(&user).Error; err == nil {
+			conv.TargetUser = &user
+		} else {
+			log.Printf("⚠️ 用户信息查询失败 (user_id: %s): %v", conv.TargetID, err)
+		}
+	} else if conv.Type == 2 { // 群聊：加载群信息
+		if roomErr == nil {
+			// 之前查询成功，直接使用
+			conv.Room = &room
+		} else {
+			// 如果之前查询失败，再次尝试查询
+			var retryRoom model.ChatRoom
+			if err := s.DB.Where("room_id = ?", roomID).First(&retryRoom).Error; err == nil {
+				conv.Room = &retryRoom
+			} else {
+				log.Printf("⚠️ 群聊信息查询失败 (room_id: %s): %v", roomID, err)
+				// 即使查询失败，也返回会话，但 Room 字段为 nil
+			}
+		}
+	}
+
+	return &conv, nil
 }
 
 

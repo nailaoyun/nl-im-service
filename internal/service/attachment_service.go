@@ -35,6 +35,8 @@ func InitAttachmentService(db *gorm.DB) {
 	// 创建上传目录
 	os.MkdirAll("./uploads/images", os.ModePerm)
 	os.MkdirAll("./uploads/videos", os.ModePerm)
+	os.MkdirAll("./uploads/audio", os.ModePerm)
+	os.MkdirAll("./uploads/files", os.ModePerm)
 }
 
 /**
@@ -49,8 +51,8 @@ func InitAttachmentService(db *gorm.DB) {
  */
 func (s *AttachmentService) UploadFile(userID, fileName, fileType string, fileSize int64, fileData io.Reader) (*model.Attachment, error) {
 	// 验证文件类型
-	if fileType != "image" && fileType != "video" {
-		return nil, errors.New("文件类型必须是image或video")
+	if fileType != "image" && fileType != "video" && fileType != "audio" && fileType != "file" {
+		return nil, errors.New("文件类型必须是image、video、audio或file")
 	}
 
 	// 验证文件大小
@@ -60,12 +62,22 @@ func (s *AttachmentService) UploadFile(userID, fileName, fileType string, fileSi
 	if fileType == "video" && fileSize > model.MaxVideoSize {
 		return nil, fmt.Errorf("视频大小不能超过%dMB", model.MaxVideoSize/(1024*1024))
 	}
+	if fileType == "audio" && fileSize > model.MaxAudioSize {
+		return nil, fmt.Errorf("音频大小不能超过%dMB", model.MaxAudioSize/(1024*1024))
+	}
+	if fileType == "file" && fileSize > model.MaxFileSize {
+		return nil, fmt.Errorf("文件大小不能超过%dMB", model.MaxFileSize/(1024*1024))
+	}
 
-	// 验证文件扩展名
+	// 获取文件扩展名
 	ext := strings.ToLower(filepath.Ext(fileName))
-	allowedExts := s.getAllowedExtensions(fileType)
-	if !contains(allowedExts, ext) {
-		return nil, fmt.Errorf("不支持的文件类型，允许的类型: %v", allowedExts)
+	
+	// 验证文件扩展名（file类型不限制扩展名）
+	if fileType != "file" {
+		allowedExts := s.getAllowedExtensions(fileType)
+		if len(allowedExts) > 0 && !contains(allowedExts, ext) {
+			return nil, fmt.Errorf("不支持的文件类型，允许的类型: %v", allowedExts)
+		}
 	}
 
 	// 生成唯一文件名
@@ -75,10 +87,17 @@ func (s *AttachmentService) UploadFile(userID, fileName, fileType string, fileSi
 
 	// 确定保存路径
 	var saveDir string
-	if fileType == "image" {
+	switch fileType {
+	case "image":
 		saveDir = "./uploads/images"
-	} else {
+	case "video":
 		saveDir = "./uploads/videos"
+	case "audio":
+		saveDir = "./uploads/audio"
+	case "file":
+		saveDir = "./uploads/files"
+	default:
+		saveDir = "./uploads/files"
 	}
 
 	filePath := filepath.Join(saveDir, newFileName)
@@ -97,7 +116,20 @@ func (s *AttachmentService) UploadFile(userID, fileName, fileType string, fileSi
 	}
 
 	// 生成访问URL
-	fileURL := fmt.Sprintf("/uploads/%s/%s", fileType+"s", newFileName)
+	var urlPrefix string
+	switch fileType {
+	case "image":
+		urlPrefix = "images"
+	case "video":
+		urlPrefix = "videos"
+	case "audio":
+		urlPrefix = "audio"
+	case "file":
+		urlPrefix = "files"
+	default:
+		urlPrefix = "files"
+	}
+	fileURL := fmt.Sprintf("/uploads/%s/%s", urlPrefix, newFileName)
 
 	// 获取MIME类型
 	mimeType := mime.TypeByExtension(ext)
@@ -189,10 +221,19 @@ func (s *AttachmentService) GetUserAttachments(userID, fileType string, page, pa
 
 // 辅助函数：获取允许的文件扩展名
 func (s *AttachmentService) getAllowedExtensions(fileType string) []string {
-	if fileType == "image" {
+	switch fileType {
+	case "image":
 		return []string{".jpg", ".jpeg", ".png", ".gif", ".webp"}
+	case "video":
+		return []string{".mp4", ".avi", ".mov", ".wmv", ".flv", ".mkv"}
+	case "audio":
+		return []string{".mp3", ".wav", ".m4a", ".webm", ".ogg", ".aac", ".flac"}
+	case "file":
+		// 文件类型允许所有扩展名，但排除图片、视频、音频的扩展名
+		return []string{} // 空数组表示不限制扩展名
+	default:
+		return []string{}
 	}
-	return []string{".mp4", ".avi", ".mov", ".wmv", ".flv", ".mkv"}
 }
 
 // 辅助函数：检查字符串是否在切片中

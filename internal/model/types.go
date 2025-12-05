@@ -581,8 +581,10 @@ const (
 	ChanClusterBroadcast = "ws:cluster:broadcast"
 
 	// 文件大小限制（字节）
-	MaxImageSize = 10 * 1024 * 1024  // 10MB
-	MaxVideoSize = 500 * 1024 * 1024 // 500MB
+	MaxImageSize = 10 * 1024 * 1024   // 10MB
+	MaxVideoSize = 500 * 1024 * 1024  // 500MB
+	MaxAudioSize = 50 * 1024 * 1024   // 50MB
+	MaxFileSize  = 100 * 1024 * 1024  // 100MB
 
 	// 消息类型常量
 	MessageTypeText        = 0 // 文本
