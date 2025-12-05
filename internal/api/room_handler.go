@@ -5,6 +5,7 @@
 package api
 
 import (
+	"strconv"
 	"xk-websocket-v2/internal/model"
 	"xk-websocket-v2/internal/service"
 	"xk-websocket-v2/internal/utils"
@@ -200,7 +201,7 @@ func AddGroupMembersHandler(c *gin.Context) {
 /**
  * RemoveGroupMemberHandler
  * 功能：移除群成员或退群
- * 路径：DELETE /api/groups/:room_id/members/:user_id
+ * 路径：POST /api/groups/:room_id/members/:user_id/remove
  */
 func RemoveGroupMemberHandler(c *gin.Context) {
 	operatorID, _ := c.Get("user_id")
@@ -229,7 +230,7 @@ func RemoveGroupMemberHandler(c *gin.Context) {
 /**
  * UpdateGroupInfoHandler
  * 功能：修改群名称/头像
- * 路径：PATCH /api/groups/:room_id
+ * 路径：POST /api/groups/:room_id/update
  */
 func UpdateGroupInfoHandler(c *gin.Context) {
 	userID, _ := c.Get("user_id")
@@ -282,7 +283,7 @@ func UpdateGroupInfoHandler(c *gin.Context) {
 /**
  * ChangeMemberRoleHandler
  * 功能：调整成员角色
- * 路径：PATCH /api/groups/:room_id/members/:user_id/role
+ * 路径：POST /api/groups/:room_id/members/:user_id/role
  */
 func ChangeMemberRoleHandler(c *gin.Context) {
 	operatorID, _ := c.Get("user_id")
@@ -303,4 +304,119 @@ func ChangeMemberRoleHandler(c *gin.Context) {
 	}
 
 	utils.Success(c, "角色已更新")
+}
+
+/**
+ * QuitGroupHandler
+ * 功能：群成员主动退出群聊
+ * 路径：POST /api/groups/:room_id/quit
+ */
+func QuitGroupHandler(c *gin.Context) {
+	userID, _ := c.Get("user_id")
+	roomID := c.Param("room_id")
+
+	// 校验用户是否为该群的成员
+	members, err := service.RoomSvc.ListGroupMembers(roomID)
+	if err != nil {
+		utils.InternalError(c, "查询成员失败")
+		return
+	}
+
+	isMember := false
+	for _, m := range members {
+		if m.UserID == userID.(string) {
+			isMember = true
+			break
+		}
+	}
+
+	if !isMember {
+		utils.BadRequest(c, "您不是该群的成员")
+		return
+	}
+
+	// 调用服务层退出群聊
+	if err := service.RoomSvc.QuitGroup(roomID, userID.(string)); err != nil {
+		utils.BadRequest(c, err.Error())
+		return
+	}
+
+	utils.Success(c, "已退出群聊")
+}
+
+/**
+ * DissolveGroupHandler
+ * 功能：群主解散群聊
+ * 路径：POST /api/groups/:room_id/dissolve
+ */
+func DissolveGroupHandler(c *gin.Context) {
+	userID, _ := c.Get("user_id")
+	roomID := c.Param("room_id")
+
+	// 调用服务层解散群聊
+	if err := service.RoomSvc.DissolveGroup(roomID, userID.(string)); err != nil {
+		utils.BadRequest(c, err.Error())
+		return
+	}
+
+	utils.Success(c, "群聊已解散")
+}
+
+/**
+ * GetGroupNotificationsHandler
+ * 功能：获取群通知列表
+ * 路径：GET /api/group-notifications
+ */
+func GetGroupNotificationsHandler(c *gin.Context) {
+	userID, _ := c.Get("user_id")
+
+	// 分页参数
+	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
+	pageSize, _ := strconv.Atoi(c.DefaultQuery("page_size", "20"))
+	isReadStr := c.Query("is_read")
+
+	if page < 1 {
+		page = 1
+	}
+	if pageSize < 1 || pageSize > 100 {
+		pageSize = 20
+	}
+
+	// 构建查询条件
+	query := service.ChatSvc.DB.Model(&model.ChatMessage{}).
+		Where("message_type = ?", model.MessageTypeGroupNotif).
+		Where("room_id IN (SELECT room_id FROM room_members WHERE user_id = ?)", userID)
+
+	// 可选：按已读状态过滤
+	if isReadStr == "true" || isReadStr == "false" {
+		// 注意：chat_messages 表可能没有 is_read 字段，这里先不实现
+		// 如果需要，可以在 extra 字段中存储或使用其他方式
+	}
+
+	// 获取总数
+	var total int64
+	query.Count(&total)
+
+	// 分页查询
+	offset := (page - 1) * pageSize
+	var messages []model.ChatMessage
+	if err := query.Order("created_at desc").
+		Offset(offset).
+		Limit(pageSize).
+		Find(&messages).Error; err != nil {
+		utils.InternalError(c, "查询失败")
+		return
+	}
+
+	// 确保返回空数组而不是null
+	if messages == nil {
+		messages = []model.ChatMessage{}
+	}
+
+	utils.SuccessWithData(c, gin.H{
+		"data":     messages,
+		"total":    total,
+		"page":     page,
+		"page_size": pageSize,
+	}, "获取成功")
 }

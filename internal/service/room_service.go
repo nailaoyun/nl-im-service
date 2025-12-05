@@ -375,6 +375,35 @@ func (s *RoomService) QuitGroup(roomID, userID string) error {
 }
 
 /**
+ * DissolveGroup
+ * 功能：群主解散群聊
+ */
+func (s *RoomService) DissolveGroup(roomID, ownerID string) error {
+	room, err := s.GetRoom(roomID)
+	if err != nil {
+		return err
+	}
+
+	// 只有群主可以解散群
+	if ownerID != room.OwnerID {
+		return fmt.Errorf("只有群主可以解散群聊")
+	}
+
+	// 删除所有成员记录
+	if err := s.DB.Where("room_id = ?", roomID).Delete(&model.RoomMember{}).Error; err != nil {
+		return fmt.Errorf("删除成员记录失败: %v", err)
+	}
+
+	// 可选：标记房间为已解散（或直接删除房间）
+	// 这里选择删除房间记录
+	if err := s.DB.Where("room_id = ?", roomID).Delete(&model.ChatRoom{}).Error; err != nil {
+		return fmt.Errorf("删除房间记录失败: %v", err)
+	}
+
+	return nil
+}
+
+/**
  * ChangeMemberRole
  * 功能：修改成员角色（仅群主可设置/取消管理员）
  */

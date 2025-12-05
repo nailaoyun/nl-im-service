@@ -755,7 +755,7 @@
 				{
 					"name": "移除群成员",
 					"request": {
-						"method": "DELETE",
+						"method": "POST",
 						"header": [
 							{
 								"key": "Authorization",
@@ -763,16 +763,16 @@
 							}
 						],
 						"url": {
-							"raw": "{{base_url}}/api/groups/group_1234567890/members/10004",
+							"raw": "{{base_url}}/api/groups/group_1234567890/members/10004/remove",
 							"host": ["{{base_url}}"],
-							"path": ["api", "groups", "group_1234567890", "members", "10004"]
+							"path": ["api", "groups", "group_1234567890", "members", "10004", "remove"]
 						}
 					}
 				},
 				{
 					"name": "修改群信息",
 					"request": {
-						"method": "PATCH",
+						"method": "POST",
 						"header": [
 							{
 								"key": "Authorization",
@@ -788,16 +788,16 @@
 							"raw": "{\n  \"name\": \"新的群名称\",\n  \"avatar\": \"NG\"\n}"
 						},
 						"url": {
-							"raw": "{{base_url}}/api/groups/group_1234567890",
+							"raw": "{{base_url}}/api/groups/group_1234567890/update",
 							"host": ["{{base_url}}"],
-							"path": ["api", "groups", "group_1234567890"]
+							"path": ["api", "groups", "group_1234567890", "update"]
 						}
 					}
 				},
 				{
 					"name": "调整成员角色",
 					"request": {
-						"method": "PATCH",
+						"method": "POST",
 						"header": [
 							{
 								"key": "Authorization",
@@ -816,6 +816,67 @@
 							"raw": "{{base_url}}/api/groups/group_1234567890/members/10002/role",
 							"host": ["{{base_url}}"],
 							"path": ["api", "groups", "group_1234567890", "members", "10002", "role"]
+						}
+					}
+				},
+				{
+					"name": "退出群聊",
+					"request": {
+						"method": "POST",
+						"header": [
+							{
+								"key": "Authorization",
+								"value": "Bearer {{token}}"
+							}
+						],
+						"url": {
+							"raw": "{{base_url}}/api/groups/group_1234567890/quit",
+							"host": ["{{base_url}}"],
+							"path": ["api", "groups", "group_1234567890", "quit"]
+						}
+					}
+				},
+				{
+					"name": "解散群聊",
+					"request": {
+						"method": "POST",
+						"header": [
+							{
+								"key": "Authorization",
+								"value": "Bearer {{token}}"
+							}
+						],
+						"url": {
+							"raw": "{{base_url}}/api/groups/group_1234567890/dissolve",
+							"host": ["{{base_url}}"],
+							"path": ["api", "groups", "group_1234567890", "dissolve"]
+						}
+					}
+				},
+				{
+					"name": "获取群通知列表",
+					"request": {
+						"method": "GET",
+						"header": [
+							{
+								"key": "Authorization",
+								"value": "Bearer {{token}}"
+							}
+						],
+						"url": {
+							"raw": "{{base_url}}/api/group-notifications?page=1&page_size=20",
+							"host": ["{{base_url}}"],
+							"path": ["api", "group-notifications"],
+							"query": [
+								{
+									"key": "page",
+									"value": "1"
+								},
+								{
+									"key": "page_size",
+									"value": "20"
+								}
+							]
 						}
 					}
 				}
