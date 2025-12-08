@@ -5,6 +5,7 @@
 package service
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -500,9 +501,33 @@ func (s *RoomService) ChangeMemberRole(roomID, operatorID, memberID string, role
 		return fmt.Errorf("不能修改群主自身角色")
 	}
 
-	return s.DB.Model(&model.RoomMember{}).
+	// 获取原角色
+	var oldMember model.RoomMember
+	s.DB.Where("room_id = ? AND user_id = ?", roomID, memberID).First(&oldMember)
+	oldRole := oldMember.Role
+
+	if err := s.DB.Model(&model.RoomMember{}).
 		Where("room_id = ? AND user_id = ?", roomID, memberID).
-		Update("role", role).Error
+		Update("role", role).Error; err != nil {
+		return err
+	}
+
+	// 如果是转让群主，需要把原群主降级
+	if role == 2 && memberID != room.OwnerID {
+		// 将原群主降级为管理员
+		s.DB.Model(&model.RoomMember{}).
+			Where("room_id = ? AND user_id = ?", roomID, operatorID).
+			Update("role", 1)
+		// 更新房间的 owner_id
+		s.DB.Model(&model.ChatRoom{}).
+			Where("room_id = ?", roomID).
+			Update("owner_id", memberID)
+	}
+
+	// 发送角色变更通知（异步）
+	go s.sendRoleChangeNotification(roomID, operatorID, memberID, oldRole, role)
+
+	return nil
 }
 
 /**
@@ -636,9 +661,16 @@ func (s *RoomService) MuteGroupMember(roomID, operatorID, memberID string, durat
 	}
 
 	// 更新禁言状态
-	return s.DB.Model(&model.RoomMember{}).
+	if err := s.DB.Model(&model.RoomMember{}).
 		Where("room_id = ? AND user_id = ?", roomID, memberID).
-		Update("muted_until", mutedUntil).Error
+		Update("muted_until", mutedUntil).Error; err != nil {
+		return err
+	}
+
+	// 发送群通知（异步）
+	go s.sendMuteNotification(roomID, operatorID, memberID, duration, mutedUntil)
+
+	return nil
 }
 
 /**
@@ -652,4 +684,178 @@ func (s *RoomService) IsGroupMemberMuted(roomID, userID string) (bool, *time.Tim
 		return false, nil, err
 	}
 	return member.IsMuted(), member.MutedUntil, nil
+}
+
+/**
+ * sendMuteNotification
+ * 功能：发送禁言/解除禁言通知给所有群成员
+ */
+func (s *RoomService) sendMuteNotification(roomID, operatorID, memberID string, duration int64, mutedUntil *time.Time) {
+	if ChatSvc == nil || UserSvc == nil {
+		return
+	}
+
+	// 获取操作者和被禁言成员信息
+	operator, opErr := UserSvc.GetUserByID(operatorID)
+	member, memErr := UserSvc.GetUserByID(memberID)
+	if opErr != nil || memErr != nil {
+		return
+	}
+
+	// 获取群成员列表
+	memberIDs, err := s.GetRoomMembers(roomID)
+	if err != nil {
+		return
+	}
+
+	// 构建通知内容
+	var notifContent string
+	var eventType string
+	if duration == -1 {
+		notifContent = fmt.Sprintf("%s 解除了 %s 的禁言", operator.Name, member.Name)
+		eventType = "member_unmute"
+	} else if duration == 0 {
+		notifContent = fmt.Sprintf("%s 将 %s 永久禁言", operator.Name, member.Name)
+		eventType = "member_mute"
+	} else {
+		durationText := formatDuration(duration)
+		notifContent = fmt.Sprintf("%s 将 %s 禁言 %s", operator.Name, member.Name, durationText)
+		eventType = "member_mute"
+	}
+
+	// 构建 extra 数据
+	notifExtra := map[string]interface{}{
+		"type":          eventType,
+		"room_id":       roomID,
+		"operator":      operatorID,
+		"operator_name": operator.Name,
+		"target":        memberID,
+		"target_name":   member.Name,
+		"duration":      duration,
+		"muted_until":   mutedUntil,
+	}
+	notifExtraJSON, _ := json.Marshal(notifExtra)
+
+	// 为所有成员发送群通知
+	for _, uid := range memberIDs {
+		notifMsg := model.ChatMessage{
+			RoomID:         roomID,
+			SenderUserID:   operatorID,
+			ReceiverUserID: roomID,
+			MessageType:    model.MessageTypeGroupNotif,
+			Content:        notifContent,
+			Extra:          string(notifExtraJSON),
+		}
+
+		if err := ChatSvc.DB.Create(&notifMsg).Error; err == nil {
+			// 更新会话
+			if ConversationSvc != nil {
+				_ = ConversationSvc.UpsertConversationOnMessage(uid, roomID, roomID, notifMsg, false)
+			}
+
+			// 推送消息
+			pushMsg := model.WsPayload{
+				RequestType: "receive_message",
+				Data:        notifMsg,
+			}
+			msgBytes, _ := json.Marshal(pushMsg)
+			ChatSvc.DispatchMessage(uid, msgBytes)
+		}
+	}
+}
+
+/**
+ * formatDuration
+ * 功能：格式化时长为可读字符串
+ */
+func formatDuration(seconds int64) string {
+	if seconds < 60 {
+		return fmt.Sprintf("%d秒", seconds)
+	} else if seconds < 3600 {
+		return fmt.Sprintf("%d分钟", seconds/60)
+	} else if seconds < 86400 {
+		return fmt.Sprintf("%d小时", seconds/3600)
+	} else {
+		return fmt.Sprintf("%d天", seconds/86400)
+	}
+}
+
+/**
+ * sendRoleChangeNotification
+ * 功能：发送角色变更通知给所有群成员
+ */
+func (s *RoomService) sendRoleChangeNotification(roomID, operatorID, memberID string, oldRole, newRole int8) {
+	if ChatSvc == nil || UserSvc == nil {
+		return
+	}
+
+	// 获取操作者和目标成员信息
+	operator, opErr := UserSvc.GetUserByID(operatorID)
+	member, memErr := UserSvc.GetUserByID(memberID)
+	if opErr != nil || memErr != nil {
+		return
+	}
+
+	// 获取群成员列表
+	memberIDs, err := s.GetRoomMembers(roomID)
+	if err != nil {
+		return
+	}
+
+	// 构建通知内容
+	var notifContent string
+	roleNames := map[int8]string{0: "普通成员", 1: "管理员", 2: "群主"}
+
+	if newRole == 2 {
+		// 转让群主
+		notifContent = fmt.Sprintf("%s 将群主转让给了 %s", operator.Name, member.Name)
+	} else if newRole == 1 && oldRole == 0 {
+		// 设置管理员
+		notifContent = fmt.Sprintf("%s 被设置为管理员", member.Name)
+	} else if newRole == 0 && oldRole == 1 {
+		// 取消管理员
+		notifContent = fmt.Sprintf("%s 被取消管理员", member.Name)
+	} else {
+		notifContent = fmt.Sprintf("%s 的角色变更为 %s", member.Name, roleNames[newRole])
+	}
+
+	// 构建 extra 数据
+	notifExtra := map[string]interface{}{
+		"type":          "role_change",
+		"room_id":       roomID,
+		"operator":      operatorID,
+		"operator_name": operator.Name,
+		"target":        memberID,
+		"target_name":   member.Name,
+		"old_role":      oldRole,
+		"new_role":      newRole,
+	}
+	notifExtraJSON, _ := json.Marshal(notifExtra)
+
+	// 为所有成员发送群通知
+	for _, uid := range memberIDs {
+		notifMsg := model.ChatMessage{
+			RoomID:         roomID,
+			SenderUserID:   operatorID,
+			ReceiverUserID: roomID,
+			MessageType:    model.MessageTypeGroupNotif,
+			Content:        notifContent,
+			Extra:          string(notifExtraJSON),
+		}
+
+		if err := ChatSvc.DB.Create(&notifMsg).Error; err == nil {
+			// 更新会话
+			if ConversationSvc != nil {
+				_ = ConversationSvc.UpsertConversationOnMessage(uid, roomID, roomID, notifMsg, false)
+			}
+
+			// 推送消息
+			pushMsg := model.WsPayload{
+				RequestType: "receive_message",
+				Data:        notifMsg,
+			}
+			msgBytes, _ := json.Marshal(pushMsg)
+			ChatSvc.DispatchMessage(uid, msgBytes)
+		}
+	}
 }

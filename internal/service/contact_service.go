@@ -53,7 +53,7 @@ func (s *ContactService) AddFriend(fromUserID, toUserID, message string) error {
 
 	// 检查是否已有待处理的申请
 	var existingRequest model.FriendRequest
-	result = s.DB.Where("from_user_id = ? AND to_user_id = ? AND status = ?", 
+	result = s.DB.Where("from_user_id = ? AND to_user_id = ? AND status = ?",
 		fromUserID, toUserID, "pending").First(&existingRequest)
 	if result.Error == nil {
 		return errors.New("已发送过好友申请")
@@ -79,7 +79,7 @@ func (s *ContactService) AddFriend(fromUserID, toUserID, message string) error {
  */
 func (s *ContactService) GetFriendRequests(userID string) ([]model.FriendRequest, error) {
 	var requests []model.FriendRequest
-	result := s.DB.Where("(to_user_id = ? AND status = ?) OR (from_user_id = ? AND status = ?)", 
+	result := s.DB.Where("(to_user_id = ? AND status = ?) OR (from_user_id = ? AND status = ?)",
 		userID, "pending", userID, "rejected").
 		Order("created_at DESC").
 		Find(&requests)
@@ -127,7 +127,7 @@ func (s *ContactService) AcceptFriendRequest(requestID uint, userID string) erro
 	room := model.ChatRoom{
 		RoomID:    roomID,
 		RoomType:  "p2p",
-		OwnerID:   "0", // 单聊群主为0
+		OwnerID:   "0",              // 单聊群主为0
 		CreatorID: request.ToUserID, // 接受者为创建者
 	}
 	if err := tx.Create(&room).Error; err != nil {
@@ -411,22 +411,22 @@ func (s *ContactService) GetContactsWithUserInfo(userID string) ([]map[string]in
 
 		// 组合数据，包含 user 对象
 		item := map[string]interface{}{
-			"id":            contact.ContactID,
-			"user_id":       contact.ContactID,
+			"id":              contact.ContactID,
+			"user_id":         contact.ContactID,
 			"contact_user_id": contact.ContactID,
-			"user":          user, // 包含完整的用户信息对象
-			"remark_name":   contact.RemarkName,
-			"room_id":       contact.RoomID,
-			"group_id":      contact.GroupID,
-			"is_top":        contact.IsTop,
-			"is_muted":      contact.IsMuted,
+			"user":            user, // 包含完整的用户信息对象
+			"remark_name":     contact.RemarkName,
+			"room_id":         contact.RoomID,
+			"group_id":        contact.GroupID,
+			"is_top":          contact.IsTop,
+			"is_muted":        contact.IsMuted,
 			"is_special_care": contact.IsSpecialCare,
-			"is_blocked":    contact.IsBlocked,
-			"last_chat_time": contact.LastChatTime,
-			"last_message":  contact.LastMessage,
-			"last_msg":      contact.LastMessage,
-			"unread_count":  contact.UnreadCount,
-			"unread":        contact.UnreadCount,
+			"is_blocked":      contact.IsBlocked,
+			"last_chat_time":  contact.LastChatTime,
+			"last_message":    contact.LastMessage,
+			"last_msg":        contact.LastMessage,
+			"unread_count":    contact.UnreadCount,
+			"unread":          contact.UnreadCount,
 		}
 		result = append(result, item)
 	}
@@ -434,3 +434,20 @@ func (s *ContactService) GetContactsWithUserInfo(userID string) ([]map[string]in
 	return result, nil
 }
 
+/**
+ * GetFriendUserIDs
+ * 功能：获取用户的所有好友ID列表
+ */
+func (s *ContactService) GetFriendUserIDs(userID string) ([]string, error) {
+	var contacts []model.UserContact
+	if err := s.DB.Where("user_id = ?", userID).Find(&contacts).Error; err != nil {
+		return nil, err
+	}
+
+	friendIDs := make([]string, 0, len(contacts))
+	for _, contact := range contacts {
+		friendIDs = append(friendIDs, contact.ContactID)
+	}
+
+	return friendIDs, nil
+}

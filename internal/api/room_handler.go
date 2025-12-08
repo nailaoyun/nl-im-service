@@ -643,14 +643,20 @@ func ChangeMemberRoleHandler(c *gin.Context) {
 	memberID := c.Param("user_id")
 
 	var req struct {
-		Role int8 `json:"role" binding:"required"`
+		Role *int8 `json:"role"` // 使用指针类型，允许 0 值（普通成员）
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		utils.BadRequest(c, "参数错误: "+err.Error())
 		return
 	}
 
-	if err := service.RoomSvc.ChangeMemberRole(roomID, operatorID.(string), memberID, req.Role); err != nil {
+	// 手动验证 role 是否提供
+	if req.Role == nil {
+		utils.BadRequest(c, "参数错误: role 字段必须提供")
+		return
+	}
+
+	if err := service.RoomSvc.ChangeMemberRole(roomID, operatorID.(string), memberID, *req.Role); err != nil {
 		utils.BadRequest(c, err.Error())
 		return
 	}
