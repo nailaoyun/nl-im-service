@@ -571,6 +571,224 @@ type SendCodeReq struct {
 }
 
 // ==========================================
+// 朋友圈相关实体 (Moments)
+// ==========================================
+
+/**
+ * Moment
+ * 对应数据库表：moments
+ * 作用：朋友圈动态表
+ */
+type Moment struct {
+	// 动态ID
+	ID uint `gorm:"primaryKey;comment:动态ID" json:"id"`
+	// 发布者ID
+	UserID string `gorm:"type:varchar(100);index;comment:发布者ID" json:"user_id"`
+	// 文字内容
+	Content string `gorm:"type:text;comment:文字内容" json:"content"`
+	// 媒体类型: 0=纯文字 1=图片 2=视频
+	MediaType int8 `gorm:"type:tinyint;default:0;comment:媒体类型" json:"media_type"`
+	// 媒体URL列表(JSON数组)
+	MediaURLs string `gorm:"type:text;comment:媒体URL列表" json:"media_urls"`
+	// 位置信息
+	Location string `gorm:"type:varchar(255);comment:位置信息" json:"location"`
+	// 可见性: 0=公开 1=仅好友 2=部分好友可见 3=部分好友不可见
+	Visibility int8 `gorm:"type:tinyint;default:0;comment:可见性" json:"visibility"`
+	// 可见/不可见用户ID列表(JSON数组)
+	VisibleUserIDs string `gorm:"type:text;comment:可见用户ID列表" json:"visible_user_ids"`
+	// @的用户ID列表(JSON数组)
+	MentionUserIDs string `gorm:"type:text;comment:@的用户ID列表" json:"mention_user_ids"`
+	// 话题标签(JSON数组)
+	TopicTags string `gorm:"type:varchar(500);comment:话题标签" json:"topic_tags"`
+	// 点赞数
+	LikeCount int `gorm:"type:int;default:0;comment:点赞数" json:"like_count"`
+	// 评论数
+	CommentCount int `gorm:"type:int;default:0;comment:评论数" json:"comment_count"`
+	// 是否已删除
+	IsDeleted bool `gorm:"type:tinyint(1);default:0;comment:是否已删除" json:"-"`
+	// 创建时间
+	CreatedAt time.Time `gorm:"autoCreateTime;comment:创建时间" json:"created_at"`
+	// 更新时间
+	UpdatedAt time.Time `gorm:"autoUpdateTime;comment:更新时间" json:"updated_at"`
+	// 关联字段（不存储在数据库中）
+	User     *User           `gorm:"-" json:"user,omitempty"`
+	IsLiked  bool            `gorm:"-" json:"is_liked"`
+	Likes    []MomentLike    `gorm:"-" json:"likes,omitempty"`
+	Comments []MomentComment `gorm:"-" json:"comments,omitempty"`
+}
+
+// TableName 指定表名
+func (Moment) TableName() string {
+	return "moments"
+}
+
+/**
+ * MomentLike
+ * 对应数据库表：moment_likes
+ * 作用：动态点赞表
+ */
+type MomentLike struct {
+	// 主键ID
+	ID uint `gorm:"primaryKey;comment:主键ID" json:"id"`
+	// 动态ID
+	MomentID uint `gorm:"type:bigint;index;comment:动态ID" json:"moment_id"`
+	// 点赞用户ID
+	UserID string `gorm:"type:varchar(100);index;comment:点赞用户ID" json:"user_id"`
+	// 创建时间
+	CreatedAt time.Time `gorm:"autoCreateTime;comment:创建时间" json:"created_at"`
+	// 关联字段（不存储在数据库中）
+	User *User `gorm:"-" json:"user,omitempty"`
+}
+
+// TableName 指定表名
+func (MomentLike) TableName() string {
+	return "moment_likes"
+}
+
+/**
+ * MomentComment
+ * 对应数据库表：moment_comments
+ * 作用：动态评论表
+ */
+type MomentComment struct {
+	// 评论ID
+	ID uint `gorm:"primaryKey;comment:评论ID" json:"id"`
+	// 动态ID
+	MomentID uint `gorm:"type:bigint;index;comment:动态ID" json:"moment_id"`
+	// 评论者ID
+	UserID string `gorm:"type:varchar(100);index;comment:评论者ID" json:"user_id"`
+	// 回复的评论ID(NULL为直接评论)
+	ReplyToCommentID *uint `gorm:"type:bigint;index;comment:回复的评论ID" json:"reply_to_comment_id"`
+	// 回复的用户ID
+	ReplyToUserID string `gorm:"type:varchar(100);comment:回复的用户ID" json:"reply_to_user_id"`
+	// 评论内容
+	Content string `gorm:"type:text;comment:评论内容" json:"content"`
+	// 是否已删除
+	IsDeleted bool `gorm:"type:tinyint(1);default:0;comment:是否已删除" json:"-"`
+	// 创建时间
+	CreatedAt time.Time `gorm:"autoCreateTime;comment:创建时间" json:"created_at"`
+	// 关联字段（不存储在数据库中）
+	User        *User `gorm:"-" json:"user,omitempty"`
+	ReplyToUser *User `gorm:"-" json:"reply_to_user,omitempty"`
+}
+
+// TableName 指定表名
+func (MomentComment) TableName() string {
+	return "moment_comments"
+}
+
+/**
+ * MomentNotification
+ * 对应数据库表：moment_notifications
+ * 作用：朋友圈通知表
+ */
+type MomentNotification struct {
+	// 通知ID
+	ID uint `gorm:"primaryKey;comment:通知ID" json:"id"`
+	// 接收通知的用户ID
+	UserID string `gorm:"type:varchar(100);index;comment:接收通知的用户ID" json:"user_id"`
+	// 触发通知的用户ID
+	FromUserID string `gorm:"type:varchar(100);comment:触发通知的用户ID" json:"from_user_id"`
+	// 关联的动态ID
+	MomentID uint `gorm:"type:bigint;index;comment:关联的动态ID" json:"moment_id"`
+	// 通知类型: 1=点赞 2=评论 3=回复 4=@提及
+	Type int8 `gorm:"type:tinyint;comment:通知类型" json:"type"`
+	// 关联的评论ID
+	CommentID *uint `gorm:"type:bigint;comment:关联的评论ID" json:"comment_id"`
+	// 是否已读
+	IsRead bool `gorm:"type:tinyint(1);default:0;index;comment:是否已读" json:"is_read"`
+	// 创建时间
+	CreatedAt time.Time `gorm:"autoCreateTime;index;comment:创建时间" json:"created_at"`
+	// 关联字段（不存储在数据库中）
+	FromUser *User   `gorm:"-" json:"from_user,omitempty"`
+	Moment   *Moment `gorm:"-" json:"moment,omitempty"`
+	Comment  *MomentComment `gorm:"-" json:"comment,omitempty"`
+}
+
+// TableName 指定表名
+func (MomentNotification) TableName() string {
+	return "moment_notifications"
+}
+
+// ==========================================
+// 朋友圈相关 DTO
+// ==========================================
+
+/**
+ * CreateMomentReq
+ * 作用：发布动态请求参数
+ */
+type CreateMomentReq struct {
+	// 文字内容
+	Content string `json:"content"`
+	// 媒体类型: 0=纯文字 1=图片 2=视频
+	MediaType int8 `json:"media_type"`
+	// 媒体URL列表
+	MediaURLs []string `json:"media_urls"`
+	// 位置信息
+	Location string `json:"location,omitempty"`
+	// 可见性: 0=公开 1=仅好友 2=部分好友可见 3=部分好友不可见
+	Visibility int8 `json:"visibility"`
+	// 可见/不可见用户ID列表
+	VisibleUserIDs []string `json:"visible_user_ids,omitempty"`
+	// @的用户ID列表
+	MentionUserIDs []string `json:"mention_user_ids,omitempty"`
+	// 话题标签
+	TopicTags []string `json:"topic_tags,omitempty"`
+}
+
+/**
+ * CreateCommentReq
+ * 作用：发表评论请求参数
+ */
+type CreateCommentReq struct {
+	// 评论内容
+	Content string `json:"content" binding:"required"`
+	// 回复的评论ID(可选，回复评论时使用)
+	ReplyToCommentID *uint `json:"reply_to_comment_id,omitempty"`
+}
+
+/**
+ * MomentNotifPayload
+ * 作用：WebSocket 推送朋友圈通知的数据结构
+ */
+type MomentNotifPayload struct {
+	// 通知类型: "like", "comment", "reply", "mention"
+	Type string `json:"type"`
+	// 动态ID
+	MomentID uint `json:"moment_id"`
+	// 触发通知的用户
+	FromUser *User `json:"from_user"`
+	// 评论内容（评论/回复时使用）
+	Content string `json:"content,omitempty"`
+	// 评论ID
+	CommentID uint `json:"comment_id,omitempty"`
+}
+
+// 朋友圈通知类型常量
+const (
+	MomentNotifTypeLike    = 1 // 点赞
+	MomentNotifTypeComment = 2 // 评论
+	MomentNotifTypeReply   = 3 // 回复
+	MomentNotifTypeMention = 4 // @提及
+)
+
+// 动态可见性常量
+const (
+	MomentVisibilityPublic         = 0 // 公开
+	MomentVisibilityFriendsOnly    = 1 // 仅好友可见
+	MomentVisibilityPartialVisible = 2 // 部分好友可见
+	MomentVisibilityPartialHidden  = 3 // 部分好友不可见
+)
+
+// 媒体类型常量
+const (
+	MomentMediaTypeText  = 0 // 纯文字
+	MomentMediaTypeImage = 1 // 图片
+	MomentMediaTypeVideo = 2 // 视频
+)
+
+// ==========================================
 // 常量定义
 // ==========================================
 
