@@ -375,6 +375,8 @@ func main() {
 			authGroup.POST("/groups/:room_id/dissolve", api.DissolveGroupHandler)
 			authGroup.GET("/groups/:room_id/announcement", api.GetGroupAnnouncementHandler)
 			authGroup.POST("/groups/:room_id/announcement", api.UpdateGroupAnnouncementHandler)
+			authGroup.POST("/groups/:room_id/members/:user_id/mute", api.MuteGroupMemberHandler)
+			authGroup.GET("/groups/:room_id/members/:user_id/mute", api.GetMemberMuteStatusHandler)
 			authGroup.GET("/group-notifications", api.GetGroupNotificationsHandler)
 
 			// 附件管理

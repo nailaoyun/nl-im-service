@@ -280,10 +280,20 @@ type RoomMember struct {
 	Role int8 `gorm:"type:tinyint(1);default:0;comment:成员角色(0=成员,1=管理员,2=群主)" json:"role"`
 	// 加入时间
 	JoinedAt time.Time `gorm:"type:datetime;autoCreateTime;comment:加入时间" json:"joined_at"`
+	// 禁言到期时间（null或过期时间之前表示未禁言）
+	MutedUntil *time.Time `gorm:"type:datetime;comment:禁言到期时间" json:"muted_until,omitempty"`
 	// 用户信息（关联查询，不存储在数据库中）
 	User *User `gorm:"foreignKey:UserID;references:ID" json:"user,omitempty"`
 	// 群名片（可选，用于群聊中显示的自定义昵称）
 	Nickname string `gorm:"-" json:"nickname,omitempty"`
+}
+
+// IsMuted 判断成员是否被禁言
+func (m *RoomMember) IsMuted() bool {
+	if m.MutedUntil == nil {
+		return false
+	}
+	return m.MutedUntil.After(time.Now())
 }
 
 // TableName 指定表名和注释
@@ -700,8 +710,8 @@ type MomentNotification struct {
 	// 创建时间
 	CreatedAt time.Time `gorm:"autoCreateTime;index;comment:创建时间" json:"created_at"`
 	// 关联字段（不存储在数据库中）
-	FromUser *User   `gorm:"-" json:"from_user,omitempty"`
-	Moment   *Moment `gorm:"-" json:"moment,omitempty"`
+	FromUser *User          `gorm:"-" json:"from_user,omitempty"`
+	Moment   *Moment        `gorm:"-" json:"moment,omitempty"`
 	Comment  *MomentComment `gorm:"-" json:"comment,omitempty"`
 }
 
@@ -799,10 +809,10 @@ const (
 	ChanClusterBroadcast = "ws:cluster:broadcast"
 
 	// 文件大小限制（字节）
-	MaxImageSize = 10 * 1024 * 1024   // 10MB
-	MaxVideoSize = 500 * 1024 * 1024  // 500MB
-	MaxAudioSize = 50 * 1024 * 1024   // 50MB
-	MaxFileSize  = 100 * 1024 * 1024  // 100MB
+	MaxImageSize = 10 * 1024 * 1024  // 10MB
+	MaxVideoSize = 500 * 1024 * 1024 // 500MB
+	MaxAudioSize = 50 * 1024 * 1024  // 50MB
+	MaxFileSize  = 100 * 1024 * 1024 // 100MB
 
 	// 消息类型常量
 	MessageTypeText        = 0 // 文本

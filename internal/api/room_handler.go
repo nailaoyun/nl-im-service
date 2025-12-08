@@ -244,18 +244,18 @@ func ListUserGroupsHandler(c *gin.Context) {
 		}
 
 		result = append(result, map[string]interface{}{
-			"room_id":          group.RoomID,
-			"room_type":        group.RoomType,
-			"room_name":        group.RoomName,
-			"room_avatar":      group.RoomAvatar,
-			"owner_id":         group.OwnerID,
-			"creator_id":       group.CreatorID,
-			"category":         category,
-			"role":             int(member.Role),
+			"room_id":           group.RoomID,
+			"room_type":         group.RoomType,
+			"room_name":         group.RoomName,
+			"room_avatar":       group.RoomAvatar,
+			"owner_id":          group.OwnerID,
+			"creator_id":        group.CreatorID,
+			"category":          category,
+			"role":              int(member.Role),
 			"last_message_time": lastMessageTime,
-			"last_message":     group.LastMessage,
-			"created_at":       group.CreatedAt.Format("2006-01-02T15:04:05Z07:00"),
-			"updated_at":       group.UpdatedAt.Format("2006-01-02T15:04:05Z07:00"),
+			"last_message":      group.LastMessage,
+			"created_at":        group.CreatedAt.Format("2006-01-02T15:04:05Z07:00"),
+			"updated_at":        group.UpdatedAt.Format("2006-01-02T15:04:05Z07:00"),
 		})
 	}
 
@@ -379,12 +379,12 @@ func AddGroupMembersHandler(c *gin.Context) {
 					}
 
 					notifExtra := map[string]interface{}{
-						"type":         "member_invite",
-						"room_id":      roomID,
-						"operator":     userID.(string),
+						"type":          "member_invite",
+						"room_id":       roomID,
+						"operator":      userID.(string),
 						"operator_name": operator.Name,
-						"targets":      req.MemberIDs,
-						"target_names": invitedNames,
+						"targets":       req.MemberIDs,
+						"target_names":  invitedNames,
 					}
 					notifExtraJSON, _ := json.Marshal(notifExtra)
 
@@ -420,9 +420,9 @@ func AddGroupMembersHandler(c *gin.Context) {
 					for _, memberID := range req.MemberIDs {
 						systemContent := fmt.Sprintf("你被 %s 邀请加入群聊", operator.Name)
 						systemExtra := map[string]interface{}{
-							"type":    "member_invited",
-							"room_id": roomID,
-							"operator": userID.(string),
+							"type":          "member_invited",
+							"room_id":       roomID,
+							"operator":      userID.(string),
 							"operator_name": operator.Name,
 						}
 						systemExtraJSON, _ := json.Marshal(systemExtra)
@@ -490,7 +490,7 @@ func RemoveGroupMemberHandler(c *gin.Context) {
 		// 获取操作者和被移除成员信息
 		operator, opErr := service.UserSvc.GetUserByID(operatorID.(string))
 		member, memErr := service.UserSvc.GetUserByID(memberID)
-		
+
 		if opErr == nil && memErr == nil {
 			// 获取群成员列表
 			memberIDs, mErr := service.RoomSvc.GetRoomMembers(roomID)
@@ -498,30 +498,30 @@ func RemoveGroupMemberHandler(c *gin.Context) {
 				// 构建群通知消息
 				notifContent := fmt.Sprintf("%s 将 %s 移出了群聊", operator.Name, member.Name)
 				notifExtra := map[string]interface{}{
-					"type":       "member_remove",
-					"room_id":    roomID,
-					"operator":   operatorID.(string),
-					"target":     memberID,
+					"type":          "member_remove",
+					"room_id":       roomID,
+					"operator":      operatorID.(string),
+					"target":        memberID,
 					"operator_name": operator.Name,
 					"target_name":   member.Name,
 				}
 				notifExtraJSON, _ := json.Marshal(notifExtra)
-				
+
 				// 构建系统消息
 				systemContent := fmt.Sprintf("你被 %s 移出了群聊", operator.Name)
 				systemExtra := map[string]interface{}{
-					"type":    "member_removed",
-					"room_id": roomID,
+					"type":     "member_removed",
+					"room_id":  roomID,
 					"operator": operatorID.(string),
 				}
 				systemExtraJSON, _ := json.Marshal(systemExtra)
-				
+
 				// 为所有成员发送群通知
 				for _, uid := range memberIDs {
 					if uid == memberID {
 						continue // 被移除的成员不接收群通知
 					}
-					
+
 					// 群通知消息
 					notifMsg := model.ChatMessage{
 						RoomID:         roomID,
@@ -531,13 +531,13 @@ func RemoveGroupMemberHandler(c *gin.Context) {
 						Content:        notifContent,
 						Extra:          string(notifExtraJSON),
 					}
-					
+
 					if err := service.ChatSvc.DB.Create(&notifMsg).Error; err == nil {
 						// 更新会话
 						if service.ConversationSvc != nil {
 							_ = service.ConversationSvc.UpsertConversationOnMessage(uid, roomID, roomID, notifMsg, false)
 						}
-						
+
 						// 推送消息
 						pushMsg := model.WsPayload{
 							RequestType: "receive_message",
@@ -547,7 +547,7 @@ func RemoveGroupMemberHandler(c *gin.Context) {
 						service.ChatSvc.DispatchMessage(uid, msgBytes)
 					}
 				}
-				
+
 				// 为被移除的成员发送系统消息
 				systemMsg := model.ChatMessage{
 					RoomID:         roomID,
@@ -557,13 +557,13 @@ func RemoveGroupMemberHandler(c *gin.Context) {
 					Content:        systemContent,
 					Extra:          string(systemExtraJSON),
 				}
-				
+
 				if err := service.ChatSvc.DB.Create(&systemMsg).Error; err == nil {
 					// 更新会话
 					if service.ConversationSvc != nil {
 						_ = service.ConversationSvc.UpsertConversationOnMessage(memberID, roomID, roomID, systemMsg, false)
 					}
-					
+
 					// 推送消息
 					pushMsg := model.WsPayload{
 						RequestType: "receive_message",
@@ -697,7 +697,7 @@ func QuitGroupHandler(c *gin.Context) {
 	if service.ChatSvc != nil && service.UserSvc != nil {
 		// 获取退出成员信息
 		member, memErr := service.UserSvc.GetUserByID(userID.(string))
-		
+
 		if memErr == nil {
 			// 获取群成员列表（退出后剩余的成员）
 			memberIDs, mErr := service.RoomSvc.GetRoomMembers(roomID)
@@ -711,7 +711,7 @@ func QuitGroupHandler(c *gin.Context) {
 					"target_name": member.Name,
 				}
 				notifExtraJSON, _ := json.Marshal(notifExtra)
-				
+
 				// 为所有剩余成员发送群通知
 				for _, uid := range memberIDs {
 					notifMsg := model.ChatMessage{
@@ -722,13 +722,13 @@ func QuitGroupHandler(c *gin.Context) {
 						Content:        notifContent,
 						Extra:          string(notifExtraJSON),
 					}
-					
+
 					if err := service.ChatSvc.DB.Create(&notifMsg).Error; err == nil {
 						// 更新会话
 						if service.ConversationSvc != nil {
 							_ = service.ConversationSvc.UpsertConversationOnMessage(uid, roomID, roomID, notifMsg, false)
 						}
-						
+
 						// 推送消息
 						pushMsg := model.WsPayload{
 							RequestType: "receive_message",
@@ -815,9 +815,9 @@ func GetGroupNotificationsHandler(c *gin.Context) {
 	}
 
 	utils.SuccessWithData(c, gin.H{
-		"data":     messages,
-		"total":    total,
-		"page":     page,
+		"data":      messages,
+		"total":     total,
+		"page":      page,
 		"page_size": pageSize,
 	}, "获取成功")
 }
@@ -869,4 +869,62 @@ func UpdateGroupAnnouncementHandler(c *gin.Context) {
 	}
 
 	utils.Success(c, "更新成功")
+}
+
+/**
+ * MuteGroupMemberHandler
+ * 功能：禁言群成员
+ * 路径：POST /api/groups/:room_id/members/:user_id/mute
+ */
+func MuteGroupMemberHandler(c *gin.Context) {
+	operatorID, _ := c.Get("user_id")
+	roomID := c.Param("room_id")
+	memberID := c.Param("user_id")
+
+	var req struct {
+		Duration int64 `json:"duration"` // 禁言时长（秒），0=永久，-1=解除禁言
+	}
+
+	if err := c.ShouldBindJSON(&req); err != nil {
+		utils.BadRequest(c, "参数错误: "+err.Error())
+		return
+	}
+
+	if err := service.RoomSvc.MuteGroupMember(roomID, operatorID.(string), memberID, req.Duration); err != nil {
+		utils.BadRequest(c, err.Error())
+		return
+	}
+
+	if req.Duration == -1 {
+		utils.Success(c, "已解除禁言")
+	} else if req.Duration == 0 {
+		utils.Success(c, "已永久禁言")
+	} else {
+		utils.Success(c, "禁言成功")
+	}
+}
+
+/**
+ * GetMemberMuteStatusHandler
+ * 功能：获取成员禁言状态
+ * 路径：GET /api/groups/:room_id/members/:user_id/mute
+ */
+func GetMemberMuteStatusHandler(c *gin.Context) {
+	roomID := c.Param("room_id")
+	memberID := c.Param("user_id")
+
+	isMuted, mutedUntil, err := service.RoomSvc.IsGroupMemberMuted(roomID, memberID)
+	if err != nil {
+		if err == gorm.ErrRecordNotFound {
+			utils.NotFound(c, "成员不存在")
+			return
+		}
+		utils.InternalError(c, "查询失败")
+		return
+	}
+
+	utils.SuccessWithData(c, gin.H{
+		"is_muted":    isMuted,
+		"muted_until": mutedUntil,
+	}, "获取成功")
 }

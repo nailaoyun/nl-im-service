@@ -579,3 +579,77 @@ func (s *RoomService) UpdateGroupAnnouncement(roomID, userID, announcement strin
 		Where("room_id = ? AND room_type = ?", roomID, "group").
 		Update("announcement", announcement).Error
 }
+
+/**
+ * MuteGroupMember
+ * 功能：禁言群成员（仅群主或管理员可操作）
+ * @param roomID 房间ID
+ * @param operatorID 操作者ID
+ * @param memberID 被禁言的成员ID
+ * @param duration 禁言时长（秒），0表示永久禁言，-1表示解除禁言
+ */
+func (s *RoomService) MuteGroupMember(roomID, operatorID, memberID string, duration int64) error {
+	// 权限校验：必须是群主或管理员
+	isAdmin, err := s.isGroupAdminOrOwner(roomID, operatorID)
+	if err != nil {
+		return err
+	}
+	if !isAdmin {
+		return fmt.Errorf("无权限禁言成员")
+	}
+
+	// 检查被禁言的成员是否存在
+	var member model.RoomMember
+	err = s.DB.Where("room_id = ? AND user_id = ?", roomID, memberID).First(&member).Error
+	if err != nil {
+		if err == gorm.ErrRecordNotFound {
+			return fmt.Errorf("成员不存在")
+		}
+		return err
+	}
+
+	// 不能禁言群主
+	if member.Role == 2 {
+		return fmt.Errorf("不能禁言群主")
+	}
+
+	// 管理员不能禁言其他管理员
+	var operator model.RoomMember
+	s.DB.Where("room_id = ? AND user_id = ?", roomID, operatorID).First(&operator)
+	if operator.Role == 1 && member.Role == 1 {
+		return fmt.Errorf("管理员不能禁言其他管理员")
+	}
+
+	// 计算禁言到期时间
+	var mutedUntil *time.Time
+	if duration == -1 {
+		// 解除禁言
+		mutedUntil = nil
+	} else if duration == 0 {
+		// 永久禁言（设置为100年后）
+		t := time.Now().AddDate(100, 0, 0)
+		mutedUntil = &t
+	} else {
+		// 指定时长禁言
+		t := time.Now().Add(time.Duration(duration) * time.Second)
+		mutedUntil = &t
+	}
+
+	// 更新禁言状态
+	return s.DB.Model(&model.RoomMember{}).
+		Where("room_id = ? AND user_id = ?", roomID, memberID).
+		Update("muted_until", mutedUntil).Error
+}
+
+/**
+ * IsGroupMemberMuted
+ * 功能：检查成员是否被禁言
+ */
+func (s *RoomService) IsGroupMemberMuted(roomID, userID string) (bool, *time.Time, error) {
+	var member model.RoomMember
+	err := s.DB.Where("room_id = ? AND user_id = ?", roomID, userID).First(&member).Error
+	if err != nil {
+		return false, nil, err
+	}
+	return member.IsMuted(), member.MutedUntil, nil
+}
