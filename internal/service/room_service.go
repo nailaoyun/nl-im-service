@@ -294,6 +294,12 @@ func (s *RoomService) ListGroupMembers(roomID string) ([]model.RoomMember, error
 		Find(&members).Error; err != nil {
 		return nil, err
 	}
+	// 清除用户密码
+	for i := range members {
+		if members[i].User != nil {
+			members[i].User.Password = ""
+		}
+	}
 	return members, nil
 }
 
@@ -304,14 +310,14 @@ func (s *RoomService) ListGroupMembers(roomID string) ([]model.RoomMember, error
 func (s *RoomService) SearchGroupMembers(roomID, keyword string) ([]model.RoomMember, error) {
 	var members []model.RoomMember
 	keywordPattern := "%" + keyword + "%"
-	
+
 	if err := s.DB.Where("room_id = ?", roomID).
 		Preload("User", "name LIKE ? OR email LIKE ? OR phone LIKE ?", keywordPattern, keywordPattern, keywordPattern).
 		Order("role DESC, joined_at ASC").
 		Find(&members).Error; err != nil {
 		return nil, err
 	}
-	
+
 	// 过滤掉 User 为 nil 或不符合搜索条件的成员
 	filtered := make([]model.RoomMember, 0)
 	for _, m := range members {
@@ -325,7 +331,7 @@ func (s *RoomService) SearchGroupMembers(roomID, keyword string) ([]model.RoomMe
 			}
 		}
 	}
-	
+
 	return filtered, nil
 }
 
@@ -337,7 +343,7 @@ func (s *RoomService) SearchGroupMembers(roomID, keyword string) ([]model.RoomMe
 func (s *RoomService) ListUserGroups(userID string) ([]model.ChatRoom, []model.RoomMember, error) {
 	var rooms []model.ChatRoom
 	var members []model.RoomMember
-	
+
 	// 查询用户所在的所有群聊
 	err := s.DB.
 		Joins("JOIN room_members ON room_members.room_id = chat_rooms.room_id").
@@ -346,7 +352,7 @@ func (s *RoomService) ListUserGroups(userID string) ([]model.ChatRoom, []model.R
 	if err != nil {
 		return nil, nil, err
 	}
-	
+
 	// 获取用户在这些群中的角色信息
 	if len(rooms) > 0 {
 		roomIDs := make([]string, len(rooms))
@@ -358,7 +364,7 @@ func (s *RoomService) ListUserGroups(userID string) ([]model.ChatRoom, []model.R
 			return nil, nil, err
 		}
 	}
-	
+
 	return rooms, members, nil
 }
 
