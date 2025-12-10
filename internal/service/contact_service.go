@@ -451,3 +451,81 @@ func (s *ContactService) GetFriendUserIDs(userID string) ([]string, error) {
 
 	return friendIDs, nil
 }
+
+/**
+ * SearchUsersWithFriendStatus
+ * 功能：搜索用户并返回带有 is_friend 标识的结果
+ * 参数：
+ *   - currentUserID: 当前登录用户ID（用于判断好友关系，可为空）
+ *   - keyword: 搜索关键词
+ *   - limit: 返回数量限制
+ */
+func (s *ContactService) SearchUsersWithFriendStatus(currentUserID, keyword string, limit int) ([]map[string]interface{}, error) {
+	// 搜索用户
+	users, err := UserSvc.SearchUsers(keyword, limit)
+	if err != nil {
+		return nil, err
+	}
+
+	// 获取当前用户的好友ID集合
+	friendIDSet := make(map[string]bool)
+	if currentUserID != "" {
+		friendIDs, err := s.GetFriendUserIDs(currentUserID)
+		if err == nil {
+			for _, id := range friendIDs {
+				friendIDSet[id] = true
+			}
+		}
+	}
+
+	// 构建带有 is_friend 标识的结果
+	result := make([]map[string]interface{}, 0, len(users))
+	for _, user := range users {
+		item := map[string]interface{}{
+			"id":         user.ID,
+			"email":      user.Email,
+			"phone":      user.Phone,
+			"name":       user.Name,
+			"avatar":     user.Avatar,
+			"desc":       user.Desc,
+			"region":     user.Region,
+			"created_at": user.CreatedAt,
+			"updated_at": user.UpdatedAt,
+			"is_friend":  friendIDSet[user.ID],
+		}
+		result = append(result, item)
+	}
+
+	return result, nil
+}
+
+/**
+ * GetUserDetailWithFriendStatus
+ * 功能：获取用户详情（包含好友关系）
+ * 参数：
+ *   - currentUserID: 当前登录用户ID
+ *   - targetUserID: 目标用户ID
+ * 返回：
+ *   - map 包含 is_friend、contact、user 字段
+ */
+func (s *ContactService) GetUserDetailWithFriendStatus(currentUserID, targetUserID string) (map[string]interface{}, error) {
+	// 获取目标用户信息
+	user, err := UserSvc.GetUserByID(targetUserID)
+	if err != nil {
+		return nil, err
+	}
+
+	// 查询联系人关系，判断是否是好友
+	var isFriend bool
+	var contact *model.UserContact
+	contact, err = s.GetContactDetail(currentUserID, targetUserID)
+	if err == nil && contact != nil {
+		isFriend = true
+	}
+
+	return map[string]interface{}{
+		"is_friend": isFriend,
+		"contact":   contact,
+		"user":      user,
+	}, nil
+}
