@@ -40,6 +40,12 @@ var skipResponseBodyRoutes = []string{
 	"/static/",
 }
 
+// 需要完全跳过中间件的路由（如 WebSocket）
+var skipMiddlewareRoutes = []string{
+	"/ws",
+	"/api/call/ws-push",
+}
+
 // isBinaryContentType 检测是否为二进制 Content-Type
 func isBinaryContentType(contentType string) bool {
 	contentType = strings.ToLower(contentType)
@@ -113,11 +119,27 @@ func NewRequestLogMiddleware(db *gorm.DB) *RequestLogMiddleware {
 	return &RequestLogMiddleware{DB: db}
 }
 
+// shouldSkipMiddleware 检测是否应该完全跳过中间件
+func shouldSkipMiddleware(path string) bool {
+	for _, route := range skipMiddlewareRoutes {
+		if strings.HasPrefix(path, route) {
+			return true
+		}
+	}
+	return false
+}
+
 // Handler 中间件处理函数
 func (m *RequestLogMiddleware) Handler() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		// 跳过OPTIONS请求
 		if c.Request.Method == "OPTIONS" {
+			c.Next()
+			return
+		}
+
+		// 跳过 WebSocket 路由（包装 Writer 会干扰 WebSocket 升级）
+		if shouldSkipMiddleware(c.Request.URL.Path) {
 			c.Next()
 			return
 		}

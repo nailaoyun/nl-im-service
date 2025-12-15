@@ -18,11 +18,12 @@ import (
 
 // MediaServer 媒体服务器主结构
 type MediaServer struct {
-	sfu    *SFUServer          // WebRTC SFU 服务
-	rtmp   *RTMPServer         // RTMP 服务
-	rooms  map[string]*Room    // 通话房间管理
-	mu     sync.RWMutex        // 房间锁
-	config *MediaServerConfig  // 配置
+	sfu      *SFUServer          // WebRTC SFU 服务
+	rtmp     *RTMPServer         // RTMP 服务
+	wsProxy  *WebMToRTMPProxy    // WebSocket to RTMP 代理
+	rooms    map[string]*Room    // 通话房间管理
+	mu       sync.RWMutex        // 房间锁
+	config   *MediaServerConfig  // 配置
 }
 
 // MediaServerConfig 媒体服务器配置
@@ -65,6 +66,8 @@ func newMediaServer() *MediaServer {
 	if config.Enabled {
 		ms.sfu = NewSFUServer(config)
 		ms.rtmp = NewRTMPServer(config)
+		// 创建 WebSocket to RTMP 代理
+		ms.wsProxy = NewWebMToRTMPProxy(ms.rtmp)
 	}
 	
 	return ms
@@ -206,6 +209,11 @@ func (ms *MediaServer) GetSFU() *SFUServer {
 // GetRTMP 获取 RTMP 服务
 func (ms *MediaServer) GetRTMP() *RTMPServer {
 	return ms.rtmp
+}
+
+// GetWSProxy 获取 WebSocket to RTMP 代理
+func (ms *MediaServer) GetWSProxy() *WebMToRTMPProxy {
+	return ms.wsProxy
 }
 
 // GetRoomCount 获取房间数量

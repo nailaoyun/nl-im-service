@@ -107,6 +107,15 @@ func (r *Room) AddParticipant(userID string, pType ParticipantType) (*Participan
 
 	// 检查是否已存在
 	if p, exists := r.Participants[userID]; exists {
+		// 用户重新加入，清除旧的流信息以便重新生成
+		oldStreamID := p.StreamID
+		p.PushURL = ""
+		p.PullURL = ""
+		p.FLVURL = ""
+		p.StreamID = ""
+		p.Type = pType
+		p.JoinedAt = time.Now()
+		log.Printf("🔄 [Room:%s] 用户 %s 重新加入，已清除旧流信息 (旧StreamID: %s)", r.ID, userID, oldStreamID)
 		return p, nil
 	}
 
