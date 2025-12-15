@@ -57,3 +57,24 @@ turn:
   min_port: 49152
   # UDP 端口范围上限
   max_port: 65535
+
+# ==========================================
+# 媒体服务器配置 (WebRTC SFU + RTMP)
+# ==========================================
+media:
+  # 是否启用媒体服务器
+  enabled: true
+  # 服务器公网 IP (默认复用 turn.public_ip)
+  public_ip: ""
+  # WebRTC SFU 端口
+  webrtc_port: 8080
+  # RTMP 服务端口
+  rtmp_port: 1935
+  # HTTP-FLV 端口
+  http_flv_port: 7001
+  # 单房间最大人数
+  max_room_size: 9
+  # 视频编解码器 (h264)
+  video_codec: "h264"
+  # 音频编解码器 (opus)
+  audio_codec: "opus"

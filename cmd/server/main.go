@@ -27,6 +27,7 @@ import (
 
 	"xk-websocket-v2/internal/api"
 	"xk-websocket-v2/internal/manager"
+	"xk-websocket-v2/internal/mediaserver"
 	"xk-websocket-v2/internal/middleware"
 	"xk-websocket-v2/internal/model"
 	"xk-websocket-v2/internal/service"
@@ -229,6 +230,9 @@ func main() {
 	// 步骤5: 启动TURN服务器（用于WebRTC音视频通话）
 	go turnserver.Start()
 
+	// 步骤5.5: 启动媒体服务器（WebRTC SFU + RTMP）
+	go mediaserver.Start()
+
 	// 步骤6: 创建Gin路由引擎
 	r := gin.Default()
 
@@ -391,6 +395,12 @@ func main() {
 
 			// 朋友圈管理
 			api.RegisterMomentRoutes(authGroup)
+
+			// 通话管理（音视频）
+			api.RegisterCallRoutes(authGroup)
+
+			// 媒体服务器管理
+			api.RegisterMediaRoutes(authGroup)
 		}
 	}
 
