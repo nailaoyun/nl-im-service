@@ -222,7 +222,8 @@ func JoinCallRoomHandler(c *gin.Context) {
 			return
 		}
 
-		stream, err := rtmpServer.GenerateStreamURLs(req.RoomID, req.UserID)
+		// 使用 FFmpeg -listen 模式接收小程序推流
+		stream, err := rtmpServer.GenerateStreamURLsWithPlatform(req.RoomID, req.UserID, req.Platform)
 		if err != nil {
 			utils.InternalError(c, "生成推流地址失败")
 			return

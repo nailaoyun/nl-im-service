@@ -42,6 +42,9 @@ type RTMPServer struct {
 	// 订阅者管理
 	subscribers map[string]map[string]*Subscriber // streamID -> subscriberID -> subscriber
 	subMu       sync.RWMutex
+
+	// FFmpeg RTMP 接收器池（用于接收小程序推流）
+	ffmpegReceiverPool *FFmpegRTMPReceiverPool
 }
 
 // RTMPStream RTMP 流信息
@@ -94,7 +97,17 @@ func (r *RTMPServer) Start() {
 	r.running = true
 	r.mu.Unlock()
 
-	// 启动 RTMP 服务器
+	// 初始化 FFmpeg RTMP 接收器池（用于接收小程序推流）
+	// 使用 19350 作为基础端口，支持 100 个并发流
+	pool, err := NewFFmpegRTMPReceiverPool(r, 19350)
+	if err != nil {
+		log.Printf("⚠️ [RTMP] 初始化 FFmpeg 接收器池失败: %v，小程序推流可能无法正常工作", err)
+	} else {
+		r.ffmpegReceiverPool = pool
+		log.Printf("✅ [RTMP] FFmpeg 接收器池已初始化 | 端口范围: 19350-19450")
+	}
+
+	// 启动 RTMP 服务器（作为备用，处理不使用 FFmpeg 的推流）
 	go r.startRTMPServer()
 
 	// 启动 HTTP-FLV 服务器
@@ -264,6 +277,15 @@ func (h *ConnectionHandler) handleSetChunkSize(msg *RTMPMessage) error {
 	}
 
 	newSize := binary.BigEndian.Uint32(msg.Data)
+	
+	// 关键验证：chunkSize 必须在合理范围内 (1 到 16MB)
+	// 参考 RTMP 规范：最大值通常不超过 16MB，常见值为 128-65536
+	// 如果值异常，可能是协议解析错误，忽略此消息
+	if newSize == 0 || newSize > 16*1024*1024 {
+		log.Printf("⚠️ [RTMP] SetChunkSize 值异常，忽略: %d (remote: %s)", newSize, h.remoteAddr)
+		return nil
+	}
+	
 	log.Printf("📝 [RTMP] SetChunkSize: %d -> %d (remote: %s)", h.reader.GetChunkSize(), newSize, h.remoteAddr)
 
 	// 关键：立即更新 chunk size
@@ -1002,6 +1024,12 @@ func (r *RTMPServer) Stop() {
 
 // GenerateStreamURLs 为用户生成推拉流地址
 func (r *RTMPServer) GenerateStreamURLs(roomID, userID string) (*RTMPStream, error) {
+	return r.GenerateStreamURLsWithPlatform(roomID, userID, "web")
+}
+
+// GenerateStreamURLsWithPlatform 为用户生成推拉流地址（指定平台）
+// platform: "web", "h5", "app", "miniprogram", "wxapp"
+func (r *RTMPServer) GenerateStreamURLsWithPlatform(roomID, userID, platform string) (*RTMPStream, error) {
 	r.mu.RLock()
 	if !r.running {
 		r.mu.RUnlock()
@@ -1018,12 +1046,45 @@ func (r *RTMPServer) GenerateStreamURLs(roomID, userID string) (*RTMPStream, err
 
 	token := generateStreamToken(streamID)
 
+	var pushURL, pullURL string
+
+	// 判断是否是小程序
+	isMiniprogram := platform == "miniprogram" || platform == "wxapp"
+
+	if isMiniprogram && r.ffmpegReceiverPool != nil {
+		// 小程序使用 FFmpeg -listen 模式接收推流
+		receiver, err := r.ffmpegReceiverPool.GetOrCreate(streamID)
+		if err != nil {
+			log.Printf("⚠️ [RTMP] 创建 FFmpeg 接收器失败: %v，使用默认 RTMP 端口", err)
+			pushURL = fmt.Sprintf("rtmp://%s:%d/live/%s?token=%s", publicIP, r.config.RTMPPort, streamID, token)
+			pullURL = fmt.Sprintf("rtmp://%s:%d/live/%s", publicIP, r.config.RTMPPort, streamID)
+		} else {
+			// 启动 FFmpeg 接收器
+			if err := receiver.Start(); err != nil {
+				log.Printf("⚠️ [RTMP] 启动 FFmpeg 接收器失败: %v，使用默认 RTMP 端口", err)
+				r.ffmpegReceiverPool.Release(streamID)
+				pushURL = fmt.Sprintf("rtmp://%s:%d/live/%s?token=%s", publicIP, r.config.RTMPPort, streamID, token)
+				pullURL = fmt.Sprintf("rtmp://%s:%d/live/%s", publicIP, r.config.RTMPPort, streamID)
+			} else {
+				// 使用 FFmpeg 接收器的端口
+				ffmpegPort := receiver.GetRTMPPort()
+				pushURL = fmt.Sprintf("rtmp://%s:%d/live/%s?token=%s", publicIP, ffmpegPort, streamID, token)
+				pullURL = fmt.Sprintf("rtmp://%s:%d/live/%s", publicIP, ffmpegPort, streamID)
+				log.Printf("✅ [RTMP] 小程序流使用 FFmpeg 接收器 | Stream:%s Port:%d", streamID, ffmpegPort)
+			}
+		}
+	} else {
+		// Web/H5/App 使用默认 RTMP 端口
+		pushURL = fmt.Sprintf("rtmp://%s:%d/live/%s?token=%s", publicIP, r.config.RTMPPort, streamID, token)
+		pullURL = fmt.Sprintf("rtmp://%s:%d/live/%s", publicIP, r.config.RTMPPort, streamID)
+	}
+
 	stream := &RTMPStream{
 		ID:      streamID,
 		RoomID:  roomID,
 		UserID:  userID,
-		PushURL: fmt.Sprintf("rtmp://%s:%d/live/%s?token=%s", publicIP, r.config.RTMPPort, streamID, token),
-		PullURL: fmt.Sprintf("rtmp://%s:%d/live/%s", publicIP, r.config.RTMPPort, streamID),
+		PushURL: pushURL,
+		PullURL: pullURL,
 		// 使用 HTTPS 域名，通过 Nginx 反向代理到 HTTP-FLV 服务
 		// 避免浏览器混合内容安全策略阻止 HTTP 请求
 		FLVURL:    fmt.Sprintf("https://g-ws.nailaoyun.cn/live/%s.flv", streamID),
@@ -1037,7 +1098,7 @@ func (r *RTMPServer) GenerateStreamURLs(roomID, userID string) (*RTMPStream, err
 	r.streams[streamID] = stream
 	r.streamsMu.Unlock()
 
-	log.Printf("🎬 [RTMP] 创建流 | Room:%s User:%s Stream:%s", roomID, userID, streamID)
+	log.Printf("🎬 [RTMP] 创建流 | Room:%s User:%s Stream:%s Platform:%s", roomID, userID, streamID, platform)
 
 	return stream, nil
 }
@@ -1093,6 +1154,11 @@ func (r *RTMPServer) RemoveStream(streamID string) {
 		}
 		delete(r.streams, streamID)
 		log.Printf("🎬 [RTMP] 移除流 | Stream:%s", streamID)
+	}
+
+	// 清理 FFmpeg 接收器
+	if r.ffmpegReceiverPool != nil {
+		r.ffmpegReceiverPool.Release(streamID)
 	}
 
 	r.subMu.Lock()
