@@ -346,17 +346,23 @@ func (p *WebMToRTMPProxy) handleTextMessage(session *ProxySession, data []byte) 
 	log.Printf("🎬 [WSProxy] 收到编解码器信息 | Stream:%s Video:%s Audio:%s MIME:%s",
 		session.StreamID, codecInfo.VideoCodec, codecInfo.AudioCodec, codecInfo.MimeType)
 
-	// 判断是否需要转码
-	// H.264 可以直接封装到 FLV，VP8/VP9 需要转码
+	// 判断编解码器类型并初始化对应的转码器
+	// 所有格式都通过 FFmpeg 处理，但 H.264 使用 copy 模式（只重封装），VP8/VP9 需要转码
 	switch codecInfo.VideoCodec {
 	case "h264", "avc1":
-		session.needTranscode = false
-		log.Printf("✅ [WSProxy] H.264 编码，无需转码，直接重封装为 FLV")
+		// H.264: 使用 FFmpeg copy 模式，只重封装为 FLV，不重新编码
+		session.needTranscode = true
+		log.Printf("✅ [WSProxy] H.264 编码，使用 FFmpeg copy 模式重封装为 FLV")
+		
+		if err := p.initTranscoderForH264(session); err != nil {
+			log.Printf("⚠️ [WSProxy] 初始化 H.264 转码器失败: %v，尝试直接解析", err)
+			session.needTranscode = false
+		}
 	case "vp8", "vp9":
+		// VP8/VP9: 需要 FFmpeg 转码为 H.264
 		session.needTranscode = true
 		log.Printf("🔄 [WSProxy] %s 编码，需要 FFmpeg 转码为 H.264", codecInfo.VideoCodec)
 		
-		// 初始化转码器
 		if err := p.initTranscoder(session); err != nil {
 			log.Printf("⚠️ [WSProxy] 初始化转码器失败: %v，将使用非标准 FLV 格式", err)
 			session.needTranscode = false
@@ -369,7 +375,7 @@ func (p *WebMToRTMPProxy) handleTextMessage(session *ProxySession, data []byte) 
 	return nil
 }
 
-// initTranscoder 初始化 FFmpeg 转码器
+// initTranscoder 初始化 FFmpeg 转码器（VP8/VP9 转码模式）
 func (p *WebMToRTMPProxy) initTranscoder(session *ProxySession) error {
 	transcoder, err := NewFFmpegTranscoder(nil)
 	if err != nil {
@@ -385,7 +391,36 @@ func (p *WebMToRTMPProxy) initTranscoder(session *ProxySession) error {
 	// 启动协程读取转码后的 FLV 数据并广播
 	go p.readTranscodedOutput(session)
 
-	log.Printf("✅ [WSProxy] FFmpeg 转码器已初始化 | Stream:%s", session.StreamID)
+	log.Printf("✅ [WSProxy] FFmpeg 转码器已初始化（转码模式）| Stream:%s", session.StreamID)
+	return nil
+}
+
+// initTranscoderForH264 初始化 FFmpeg 转码器（H.264 copy 模式）
+// H.264 视频只需要重封装，不需要重新编码，使用 copy 模式可以大大减少延迟
+func (p *WebMToRTMPProxy) initTranscoderForH264(session *ProxySession) error {
+	config := &TranscoderConfig{
+		CopyMode:        true,  // 使用 copy 模式
+		AudioCodec:      "aac",
+		AudioBitrate:    "64k",
+		AudioSampleRate: 44100,
+		AudioChannels:   2,
+	}
+
+	transcoder, err := NewFFmpegTranscoder(config)
+	if err != nil {
+		return fmt.Errorf("创建 H.264 转码器失败: %w", err)
+	}
+
+	if err := transcoder.Start(); err != nil {
+		return fmt.Errorf("启动 H.264 转码器失败: %w", err)
+	}
+
+	session.transcoder = transcoder
+
+	// 启动协程读取转码后的 FLV 数据并广播
+	go p.readTranscodedOutput(session)
+
+	log.Printf("✅ [WSProxy] FFmpeg 转码器已初始化（H.264 copy 模式）| Stream:%s", session.StreamID)
 	return nil
 }
 
