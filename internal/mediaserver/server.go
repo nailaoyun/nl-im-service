@@ -123,6 +123,16 @@ func Start() {
 	
 	log.Println("🎥 [MediaServer] 正在启动...")
 	
+	// 在启动时检测并安装 FFmpeg（用于 VP8/VP9 转码）
+	go func() {
+		log.Println("🔍 [MediaServer] 检测 FFmpeg...")
+		if path, err := EnsureFFmpeg(); err != nil {
+			log.Printf("⚠️ [MediaServer] FFmpeg 不可用: %v (VP8/VP9 转码将不可用)", err)
+		} else {
+			log.Printf("✅ [MediaServer] FFmpeg 就绪: %s", path)
+		}
+	}()
+	
 	// 启动 WebRTC SFU
 	if ms.sfu != nil {
 		go ms.sfu.Start()

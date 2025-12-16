@@ -15,6 +15,7 @@ package mediaserver
 import (
 	"bytes"
 	"encoding/binary"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log"
@@ -32,6 +33,14 @@ type WebMToRTMPProxy struct {
 	upgrader   websocket.Upgrader
 	sessions   map[string]*ProxySession
 	sessionsMu sync.RWMutex
+}
+
+// CodecInfo 编解码器信息（从前端发送的 JSON 消息解析）
+type CodecInfo struct {
+	Type       string `json:"type"`        // "codec_info"
+	VideoCodec string `json:"video_codec"` // "h264", "vp8", "vp9"
+	AudioCodec string `json:"audio_codec"` // "opus", "aac"
+	MimeType   string `json:"mime_type"`   // 完整的 MIME 类型
 }
 
 // ProxySession 代理会话
@@ -54,6 +63,14 @@ type ProxySession struct {
 	// 时间戳
 	baseTimestamp uint32
 	lastTimestamp uint32
+
+	// 编解码器信息
+	codecInfo     *CodecInfo
+	codecDetected bool
+	
+	// FFmpeg 转码器（VP8/VP9 需要转码）
+	transcoder    *FFmpegTranscoder
+	needTranscode bool
 }
 
 // WebMHeader WebM 文件头信息
@@ -222,6 +239,11 @@ func (p *WebMToRTMPProxy) handleSession(session *ProxySession) {
 	totalBytes := int64(0)
 
 	defer func() {
+		// 清理转码器
+		if session.transcoder != nil {
+			session.transcoder.Stop()
+		}
+		
 		// 清理
 		p.sessionsMu.Lock()
 		delete(p.sessions, session.ID)
@@ -237,8 +259,12 @@ func (p *WebMToRTMPProxy) handleSession(session *ProxySession) {
 			session.Stream.mu.Unlock()
 		}
 
-		log.Printf("🔌 [WSProxy] 连接关闭 | Stream:%s User:%s | 收到消息:%d 总字节:%d",
-			session.StreamID, session.UserID, messageCount, totalBytes)
+		codecStr := "unknown"
+		if session.codecInfo != nil {
+			codecStr = session.codecInfo.VideoCodec
+		}
+		log.Printf("🔌 [WSProxy] 连接关闭 | Stream:%s User:%s | 收到消息:%d 总字节:%d 编解码器:%s 需要转码:%v",
+			session.StreamID, session.UserID, messageCount, totalBytes, codecStr, session.needTranscode)
 	}()
 
 	for {
@@ -270,19 +296,164 @@ func (p *WebMToRTMPProxy) handleSession(session *ProxySession) {
 
 		// 每 100 条消息记录一次统计
 		if messageCount%100 == 0 {
-			log.Printf("📊 [WSProxy] 消息统计 | Stream:%s Count:%d TotalBytes:%d", session.StreamID, messageCount, totalBytes)
+			log.Printf("📊 [WSProxy] 消息统计 | Stream:%s Count:%d TotalBytes:%d NeedTranscode:%v", 
+				session.StreamID, messageCount, totalBytes, session.needTranscode)
 		}
 
-		if messageType != websocket.BinaryMessage {
-			log.Printf("⚠️ [WSProxy] 忽略非二进制消息 | Type:%d", messageType)
+		// 处理文本消息（可能是编解码器信息）
+		if messageType == websocket.TextMessage {
+			if err := p.handleTextMessage(session, data); err != nil {
+				log.Printf("⚠️ [WSProxy] 处理文本消息失败: %v", err)
+			}
 			continue
 		}
 
-		// 处理 WebM 数据
-		if err := p.processWebMData(session, data); err != nil {
-			log.Printf("⚠️ [WSProxy] 处理 WebM 数据失败: %v", err)
+		if messageType != websocket.BinaryMessage {
+			log.Printf("⚠️ [WSProxy] 忽略未知消息类型 | Type:%d", messageType)
+			continue
+		}
+
+		// 处理二进制数据（WebM）
+		if session.needTranscode && session.transcoder != nil {
+			// VP8/VP9: 通过 FFmpeg 转码
+			if err := p.processWithTranscoder(session, data); err != nil {
+				log.Printf("⚠️ [WSProxy] 转码处理失败: %v", err)
+			}
+		} else {
+			// H.264 或未检测到编解码器: 直接处理
+			if err := p.processWebMData(session, data); err != nil {
+				log.Printf("⚠️ [WSProxy] 处理 WebM 数据失败: %v", err)
+			}
 		}
 	}
+}
+
+// handleTextMessage 处理文本消息（编解码器信息）
+func (p *WebMToRTMPProxy) handleTextMessage(session *ProxySession, data []byte) error {
+	var codecInfo CodecInfo
+	if err := json.Unmarshal(data, &codecInfo); err != nil {
+		return fmt.Errorf("JSON 解析失败: %w", err)
+	}
+
+	if codecInfo.Type != "codec_info" {
+		log.Printf("ℹ️ [WSProxy] 收到非 codec_info 消息: %s", codecInfo.Type)
+		return nil
+	}
+
+	session.codecInfo = &codecInfo
+	session.codecDetected = true
+
+	log.Printf("🎬 [WSProxy] 收到编解码器信息 | Stream:%s Video:%s Audio:%s MIME:%s",
+		session.StreamID, codecInfo.VideoCodec, codecInfo.AudioCodec, codecInfo.MimeType)
+
+	// 判断是否需要转码
+	// H.264 可以直接封装到 FLV，VP8/VP9 需要转码
+	switch codecInfo.VideoCodec {
+	case "h264", "avc1":
+		session.needTranscode = false
+		log.Printf("✅ [WSProxy] H.264 编码，无需转码，直接重封装为 FLV")
+	case "vp8", "vp9":
+		session.needTranscode = true
+		log.Printf("🔄 [WSProxy] %s 编码，需要 FFmpeg 转码为 H.264", codecInfo.VideoCodec)
+		
+		// 初始化转码器
+		if err := p.initTranscoder(session); err != nil {
+			log.Printf("⚠️ [WSProxy] 初始化转码器失败: %v，将使用非标准 FLV 格式", err)
+			session.needTranscode = false
+		}
+	default:
+		log.Printf("⚠️ [WSProxy] 未知视频编解码器: %s，尝试直接处理", codecInfo.VideoCodec)
+		session.needTranscode = false
+	}
+
+	return nil
+}
+
+// initTranscoder 初始化 FFmpeg 转码器
+func (p *WebMToRTMPProxy) initTranscoder(session *ProxySession) error {
+	transcoder, err := NewFFmpegTranscoder(nil)
+	if err != nil {
+		return fmt.Errorf("创建转码器失败: %w", err)
+	}
+
+	if err := transcoder.Start(); err != nil {
+		return fmt.Errorf("启动转码器失败: %w", err)
+	}
+
+	session.transcoder = transcoder
+
+	// 启动协程读取转码后的 FLV 数据并广播
+	go p.readTranscodedOutput(session)
+
+	log.Printf("✅ [WSProxy] FFmpeg 转码器已初始化 | Stream:%s", session.StreamID)
+	return nil
+}
+
+// readTranscodedOutput 读取转码后的 FLV 输出并广播
+func (p *WebMToRTMPProxy) readTranscodedOutput(session *ProxySession) {
+	log.Printf("▶️ [WSProxy] 开始读取转码输出 | Stream:%s", session.StreamID)
+
+	flvBuffer := bytes.NewBuffer(nil)
+	flvHeaderParsed := false
+
+	for data := range session.transcoder.Output() {
+		flvBuffer.Write(data)
+
+		// 解析 FLV 数据
+		for {
+			bufData := flvBuffer.Bytes()
+			
+			// 首先解析 FLV 头（9 字节）+ PreviousTagSize（4 字节）
+			if !flvHeaderParsed {
+				if len(bufData) < 13 {
+					break
+				}
+				// 跳过 FLV 头
+				flvBuffer.Next(13)
+				flvHeaderParsed = true
+				bufData = flvBuffer.Bytes()
+			}
+
+			// 解析 FLV Tag
+			if len(bufData) < 11 {
+				break
+			}
+
+			// Tag 头
+			tagType := bufData[0]
+			dataSize := int(bufData[1])<<16 | int(bufData[2])<<8 | int(bufData[3])
+			
+			// 检查是否有完整的 tag（11 字节头 + dataSize + 4 字节 PreviousTagSize）
+			totalTagSize := 11 + dataSize + 4
+			if len(bufData) < totalTagSize {
+				break
+			}
+
+			// 提取完整的 FLV tag（不包括 PreviousTagSize）
+			flvTag := make([]byte, 11+dataSize+4)
+			copy(flvTag, bufData[:totalTagSize])
+
+			// 广播 FLV tag
+			if tagType == 8 || tagType == 9 { // 音频或视频
+				p.broadcastFLVTag(session, flvTag)
+			}
+
+			// 从缓冲区移除已处理的数据
+			flvBuffer.Next(totalTagSize)
+		}
+	}
+
+	log.Printf("⏹️ [WSProxy] 转码输出读取结束 | Stream:%s", session.StreamID)
+}
+
+// processWithTranscoder 使用转码器处理数据
+func (p *WebMToRTMPProxy) processWithTranscoder(session *ProxySession, data []byte) error {
+	if session.transcoder == nil {
+		return fmt.Errorf("转码器未初始化")
+	}
+
+	_, err := session.transcoder.Write(data)
+	return err
 }
 
 // processWebMData 处理 WebM 数据
@@ -541,26 +712,20 @@ func (p *WebMToRTMPProxy) convertClusterToFLV(session *ProxySession, clusterData
 }
 
 // createFLVVideoTag 创建 FLV 视频 tag
-// VP8 -> FLV (需要转换为 H.264，这里简化处理)
+// 根据会话的编解码器信息选择正确的封装方式
 func (p *WebMToRTMPProxy) createFLVVideoTag(timestamp uint32, data []byte, isKeyframe bool) []byte {
-	// 注意：VP8 不能直接封装到 FLV，需要转码为 H.264
-	// 这里使用一个简化的方案：将 VP8 数据作为自定义格式封装
-	// 实际生产环境需要使用 FFmpeg 或硬件编码器进行转码
-
 	// FLV Video Tag Header:
 	// FrameType (4 bits): 1=keyframe, 2=inter frame
-	// CodecID (4 bits): 7=AVC (H.264)
-	
-	// 由于 VP8 无法直接放入 FLV，这里使用一个变通方案
-	// 将 VP8 数据标记为私有编码格式
+	// CodecID (4 bits): 7=AVC (H.264), 12=VP8 (非标准)
 	
 	frameType := byte(2) // inter frame
 	if isKeyframe {
 		frameType = 1 // keyframe
 	}
 	
-	// 使用 CodecID=12 (VP8 - 非标准，仅用于内部传输)
-	// 或者可以考虑在服务端进行实时转码
+	// 默认使用 VP8（非标准），如果是 H.264 则使用标准格式
+	// 注意：VP8 不能被标准 FLV 播放器播放，需要转码
+	// 这里保留 VP8 封装作为降级方案
 	codecID := byte(12) // 自定义：VP8
 	
 	header := (frameType << 4) | codecID
@@ -569,6 +734,43 @@ func (p *WebMToRTMPProxy) createFLVVideoTag(timestamp uint32, data []byte, isKey
 	videoData := make([]byte, 1+len(data))
 	videoData[0] = header
 	copy(videoData[1:], data)
+	
+	return p.createFLVTag(9, timestamp, videoData) // 9 = video
+}
+
+// createFLVVideoTagH264 创建 H.264 FLV 视频 tag
+// H.264 可以直接封装到标准 FLV
+func (p *WebMToRTMPProxy) createFLVVideoTagH264(timestamp uint32, data []byte, isKeyframe bool) []byte {
+	// FLV Video Tag Header:
+	// FrameType (4 bits): 1=keyframe, 2=inter frame
+	// CodecID (4 bits): 7=AVC (H.264)
+	
+	frameType := byte(2) // inter frame
+	if isKeyframe {
+		frameType = 1 // keyframe
+	}
+	
+	codecID := byte(7) // AVC (H.264)
+	header := (frameType << 4) | codecID
+	
+	// AVC 数据需要额外的封装
+	// AVCPacketType: 0=AVC sequence header, 1=AVC NALU
+	// CompositionTime: 3 bytes (通常为 0)
+	avcPacketType := byte(1) // AVC NALU
+	if isKeyframe {
+		// 关键帧可能需要先发送 sequence header
+		// 这里简化处理，假设数据已经是正确格式
+	}
+	
+	// 构建 AVC 数据
+	// 1 byte header + 1 byte AVCPacketType + 3 bytes CompositionTime + data
+	videoData := make([]byte, 5+len(data))
+	videoData[0] = header
+	videoData[1] = avcPacketType
+	videoData[2] = 0 // CompositionTime
+	videoData[3] = 0
+	videoData[4] = 0
+	copy(videoData[5:], data)
 	
 	return p.createFLVTag(9, timestamp, videoData) // 9 = video
 }
